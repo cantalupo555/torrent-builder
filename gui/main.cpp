@@ -12,10 +12,10 @@
 #include <cstring>
 
 int main(int argc, char* argv[]) {
-    // The Linux and Windows packagers probe the GUI version the same way they
-    // probe the CLI version, before any Qt/platform init, so a stale GUI
-    // binary inside a --no-build tree cannot be published under a new version
-    // name. (macOS checks the bundle version through its plist instead.)
+    // Every packager probes the GUI version the same way it probes the CLI
+    // version, before any Qt/platform init, so a stale GUI binary inside a
+    // --no-build tree cannot be published under a new version name. (macOS
+    // additionally checks the bundle version through its plist.)
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("torrent-builder-gui %s\n", TORRENT_BUILDER_VERSION);

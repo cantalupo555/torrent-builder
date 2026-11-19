@@ -31,7 +31,7 @@ build="$tmp/build"
 dist="$tmp/dist"
 qt="$tmp/qt"
 bin="$tmp/bin"
-app="$build/Torrent Builder.app"
+app="$build/torrent_builder_gui.app"
 mkdir -p "$app/Contents/MacOS" "$bin" "$qt/bin" "$qt/share/qt/plugins/platforms" "$dist"
 
 cat > "$build/torrent_builder" <<'STUB'
@@ -746,7 +746,7 @@ if [ "$plutil_calls" -ne 2 ]; then
     exit 1
 fi
 for plutil_expected in \
-    '^-extract CFBundleShortVersionString raw -o - .*/build/Torrent Builder\.app/Contents/Info\.plist$' \
+    '^-extract CFBundleShortVersionString raw -o - .*/build/torrent_builder_gui\.app/Contents/Info\.plist$' \
     '^-extract CFBundleShortVersionString raw -o - .*/torrent-builder-mount\.[^ ]*/Torrent Builder\.app/Contents/Info\.plist$'
 do
     if ! grep -qE -- "$plutil_expected" "$tmp/plutil.args"; then
@@ -755,7 +755,7 @@ do
         exit 1
     fi
 done
-if ! grep -qE -- "^-a $build/Torrent Builder\\.app .*/torrent-builder-app\\.[^ ]*/Torrent Builder\\.app\$" "$tmp/cp.args"; then
+if ! grep -qE -- "^-a $build/torrent_builder_gui\\.app .*/torrent-builder-app\\.[^ ]*/Torrent Builder\\.app\$" "$tmp/cp.args"; then
     echo "FAIL: the app staging copy did not preserve symlinks (cp -a)" >&2
     cat "$tmp/cp.args" >&2 || true
     exit 1

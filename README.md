@@ -100,7 +100,7 @@ On macOS, include both the OpenSSL and Qt prefixes:
 cmake -B build -DTB_ENABLE_GUI=ON -DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3) -DCMAKE_PREFIX_PATH=$(brew --prefix qt)
 ```
 
-The executable is `build/torrent_builder_gui` on Linux, `build/torrent_builder_gui.exe` on Windows, or a `build/Torrent Builder.app` bundle on macOS. Run it with:
+The executable is `build/torrent_builder_gui` on Linux, `build/torrent_builder_gui.exe` on Windows, or a `build/torrent_builder_gui.app` bundle on macOS. Run it with:
 
 ```bash
 # Linux
@@ -114,7 +114,7 @@ The executable is `build/torrent_builder_gui` on Linux, `build/torrent_builder_g
 
 ```bash
 # macOS
-open "build/Torrent Builder.app"
+open "build/torrent_builder_gui.app"
 ```
 
 For a headless startup check (Linux, also used by CI):
