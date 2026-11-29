@@ -155,17 +155,20 @@ expect_exit_message("${TEST_PACKAGING_SCRIPT}" 1
 execute_process(COMMAND "${TEST_BASH}" -c "rm -rf -- '${stub_dir}'")
 
 # Rendering case: a fake nfpm captures the generated config and a fake strip
-# keeps the shell stubs intact. The assertion lives in bash so the paths are
-# the ones the scripts see (native CMake resolves /tmp differently on
-# Windows). The build dir mixes #, &, an apostrophe and a backslash so every
-# escape branch in package.sh is exercised.
+# records its arguments instead of touching the shell stubs. The assertion
+# lives in bash so the paths are the ones the scripts see (native CMake
+# resolves /tmp differently on Windows). The build dir mixes #, &, an
+# apostrophe and a backslash so every escape branch in package.sh is
+# exercised. The dist dir is a nested path that does not exist yet, so the
+# assets prove the packager creates it (plain mkdir would fail on the missing
+# parent).
 set(render_setup [=[
 set -e
 script="$1"; arch="$2"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 build="$tmp/out #1 & a'b\\c"
-mkdir -p "$build" "$tmp/bin" "$tmp/dist"
+mkdir -p "$build" "$tmp/bin"
 cat > "$build/torrent_builder" <<'STUB'
 #!/bin/sh
 printf 'torrent_builder 1.0.0\r\n'
@@ -177,7 +180,7 @@ STUB
 chmod +x "$build/torrent_builder" "$build/torrent_builder_gui"
 cat > "$tmp/bin/strip" <<'STUB'
 #!/bin/sh
-exit 0
+printf '%s\n' "$@" >> "$TB_STRIP_CAPTURE"
 STUB
 cat > "$tmp/bin/nfpm" <<'STUB'
 #!/bin/sh
@@ -197,12 +200,13 @@ fi
 exit 0
 STUB
 chmod +x "$tmp/bin/strip" "$tmp/bin/nfpm"
-PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm.yaml" "$script" \
-    --version 1.0.0 --arch "$arch" --no-build --build-dir "$build" --dist-dir "$tmp/dist"
+PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm.yaml" TB_STRIP_CAPTURE="$tmp/strip.args" \
+    "$script" --version 1.0.0 --arch "$arch" --no-build --build-dir "$build" \
+    --dist-dir "$tmp/dist/nested"
 for asset in \
-    "$tmp/dist/torrent_builder_1.0.0_linux_${arch}" \
-    "$tmp/dist/torrent_builder_1.0.0_linux_${arch}.deb" \
-    "$tmp/dist/torrent_builder_1.0.0_linux_${arch}.rpm"
+    "$tmp/dist/nested/torrent_builder_1.0.0_linux_${arch}" \
+    "$tmp/dist/nested/torrent_builder_1.0.0_linux_${arch}.deb" \
+    "$tmp/dist/nested/torrent_builder_1.0.0_linux_${arch}.rpm"
 do
     if [ ! -f "$asset" ]; then
         echo "missing packaged asset: $asset" >&2
@@ -211,6 +215,18 @@ do
 done
 if [ ! -f "$tmp/nfpm.yaml" ]; then
     echo "the fake nfpm did not capture a config" >&2
+    exit 1
+fi
+# Exactly one strip call, with both binaries: a dropped block or a dropped
+# argument would ship unstripped packages.
+expected_strip="--strip-unneeded
+$build/torrent_builder
+$build/torrent_builder_gui"
+if [ "$(cat "$tmp/strip.args" 2>/dev/null)" != "$expected_strip" ]; then
+    echo "strip was not called with exactly:" >&2
+    printf '%s\n' "$expected_strip" >&2
+    echo "captured arguments:" >&2
+    cat "$tmp/strip.args" >&2 || true
     exit 1
 fi
 yaml_path="$(printf '%s' "$build" | sed "s/'/''/g")"
@@ -241,9 +257,9 @@ execute_process(
     ERROR_VARIABLE render_err)
 if(NOT render_rc EQUAL 0)
     message(FATAL_ERROR
-        "FAIL: renders the build dir as a literal YAML scalar\n${render_out}\n${render_err}")
+        "FAIL: dist dir creation, strip of both binaries and build dir rendered as a literal YAML scalar\n${render_out}\n${render_err}")
 endif()
-message(STATUS "PASS: renders the build dir as a literal YAML scalar")
+message(STATUS "PASS: creates the dist dir, strips both binaries and renders the build dir as a literal YAML scalar")
 
 if(DEFINED TEST_VERIFY_SCRIPT)
     expect_exit_for("${TEST_VERIFY_SCRIPT}" 0 "verify help exits 0" --help)
