@@ -9,9 +9,14 @@ release assets. They can also be run locally to reproduce a package.
 | `windows/package.sh` | Windows (MSYS2 shell) | portable `.zip` with CLI + GUI + DLLs |
 | `macos/package.sh` | macOS | `.dmg` with the `.app` bundle and the CLI |
 
-Every script also emits the standalone CLI asset (`_linux_<arch>`,
-`_windows_<arch>.exe`, `_macos_<arch>.zip`) because `torrent_builder update`
-selects the asset by that exact suffix. Do not rename those files.
+Every script also emits the CLI asset that `torrent_builder update` installs
+(`_linux_<arch>`, `_windows_<arch>.exe`, `_macos_<arch>.zip`); the updater
+selects the asset by that exact suffix, so do not rename those files. That
+asset is not self-contained: the packagers ship the CLI as built, without
+bundling its libraries, so it only runs where they are already available — the
+system libraries declared in `nfpm.yaml.in` on Linux, the MinGW, libtorrent
+and OpenSSL DLLs from the `.zip` on Windows, and Homebrew's libtorrent and
+OpenSSL on macOS.
 
 The three `package.sh` scripts share argument parsing and validation through
 `common.sh`; each one keeps only its platform-specific build and packaging
@@ -21,8 +26,9 @@ cannot label its output as amd64 (or the reverse) and mislead the self-updater.
 ## Linux
 
 Requirements: CMake, a C++23 compiler, Qt6 development files
-(`qt6-base-dev`), libtorrent-rasterbar, Boost, OpenSSL, pkg-config, Docker
-(for `verify.sh`) and [nfpm](https://nfpm.goreleaser.com) v2.49.0.
+(`qt6-base-dev`), libtorrent-rasterbar, Boost, OpenSSL, pkg-config,
+[nfpm](https://nfpm.goreleaser.com) v2.49.0 and, for `verify.sh`, `dpkg-deb`
+and Docker.
 
 ```bash
 ./packaging/linux/package.sh --version 0.7.0 --arch amd64
@@ -31,9 +37,12 @@ Requirements: CMake, a C++23 compiler, Qt6 development files
 
 `package.sh` configures `build/` in Release mode with `TB_REQUIRE_GUI=ON`, so a
 missing Qt fails the build instead of silently producing a CLI-only package.
-`verify.sh` inspects the package metadata and then installs it in clean
-`ubuntu:24.04` and `fedora:latest` containers and runs the GUI smoke test. Use
-`--skip-containers` when Docker is unavailable.
+`verify.sh` inspects the packages with `dpkg-deb` and, when the host has it,
+with `rpm`, then installs them in clean `ubuntu:24.04` and `fedora:latest`
+containers and runs the GUI smoke test. Use `--skip-containers` when Docker is
+unavailable. That mode relies on the host checks, so passing `--rpm` requires
+the `rpm` tool (not installed by default on Debian or Ubuntu): install it or
+omit `--rpm`.
 
 Qt6 is a runtime dependency, not bundled. The `.deb` depends on
 `libqt6widgets6t64 | libqt6widgets6` (and friends) to cover the `t64`
@@ -78,8 +87,8 @@ runs the packaged smoke test from the mounted image.
 
 The `.app` and the `CLI` folder are self-contained: the CLI links to the
 bundled `CLI/lib`. Do not run `torrent_builder update` on that binary — the
-updater installs the standalone CLI asset, which expects Homebrew's libtorrent
-and OpenSSL. Update from a new `.dmg` instead.
+updater installs the CLI asset described above, which expects Homebrew's
+libtorrent and OpenSSL. Update from a new `.dmg` instead.
 
 The disk image is **not notarized**: without an Apple Developer ID, Gatekeeper
 requires right-click → Open (or System Settings → Privacy & Security → Open
