@@ -13,8 +13,9 @@ homepage: https://github.com/cantalupo555/torrent-builder
 license: MIT
 
 # Ubuntu 24.04 and Debian 13 renamed several libraries during the time_t
-# transition (the "t64" suffix). Offer both spellings so the package installs on
-# current distros and on ones that kept the classic names.
+# transition (the "t64" suffix). The t64 names are what the supported build
+# baseline provides; keep the classic names as an alternative for distributions
+# that kept them but still meet the glibc/libstdc++ floor below.
 depends:
   - libc6 (>= 2.39)
   - libstdc++6 (>= 13)
@@ -22,14 +23,16 @@ depends:
   - libqt6gui6t64 | libqt6gui6
   - libqt6core6t64 | libqt6core6
   - libqt6dbus6t64 | libqt6dbus6
-  - libtorrent-rasterbar2.0t64 | libtorrent-rasterbar2.0
+  - libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10)
   - libssl3t64 | libssl3
   - libxcb-cursor0
   - curl
 
 # nfpm writes the RPM header directly, so rpmbuild never runs its automatic
 # dependency generator. Depend on SONAMEs instead of distro package names: they
-# stay valid across Fedora, RHEL and openSUSE.
+# stay valid across Fedora, RHEL and openSUSE. The versioned libtorrent entry is
+# the exception: it pins the floor the build requires and names Fedora's
+# rb_libtorrent package, the only RPM target validated by CI.
 overrides:
   rpm:
     depends:
@@ -40,6 +43,7 @@ overrides:
       - libQt6Core.so.6()(64bit)
       - libQt6DBus.so.6()(64bit)
       - libtorrent-rasterbar.so.2.0()(64bit)
+      - rb_libtorrent >= 2.0.10
       - libssl.so.3()(64bit)
       - libcrypto.so.3()(64bit)
       - libxcb-cursor.so.0()(64bit)

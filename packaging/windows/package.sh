@@ -59,6 +59,10 @@ for exe in "$BUILD_DIR/torrent_builder.exe" "$BUILD_DIR/torrent_builder_gui.exe"
     fi
 done
 
+assert_reports_version "$BUILD_DIR/torrent_builder.exe"
+assert_binary_arch "$BUILD_DIR/torrent_builder.exe"
+assert_binary_arch "$BUILD_DIR/torrent_builder_gui.exe"
+
 if command -v strip >/dev/null 2>&1; then
     strip --strip-unneeded "$BUILD_DIR/torrent_builder.exe" "$BUILD_DIR/torrent_builder_gui.exe"
 fi
@@ -146,7 +150,12 @@ powershell.exe -NoProfile -NonInteractive -Command \
 
 echo "==> Validating $(basename "$ZIP")"
 unzip -t "$ZIP" >/dev/null
-for entry in torrent_builder.exe torrent_builder_gui.exe; do
+for entry in \
+    torrent_builder.exe \
+    torrent_builder_gui.exe \
+    platforms/qwindows.dll \
+    platforms/qoffscreen.dll
+do
     if ! unzip -l "$ZIP" "$entry" >/dev/null 2>&1; then
         echo "error: $ZIP is missing $entry" >&2
         exit 1

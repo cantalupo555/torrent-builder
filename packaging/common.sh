@@ -81,10 +81,11 @@ if [ "$ARCH" != "$HOST_ARCH" ]; then
 fi
 
 # BUILD_DIR is written into the YAML template and used as a glob there, so
-# reject the characters that would change its meaning.
+# reject the characters that would change its meaning. nfpm's glob
+# implementation treats a backslash as an escape on Unix, so reject it too.
 case "$BUILD_DIR" in
-    *'*'*|*'?'*|*'['*)
-        echo "error: --build-dir must not contain glob characters (*, ?, [)" >&2
+    *'*'*|*'?'*|*'['*|*'\'*)
+        echo 'error: --build-dir must not contain glob characters (*, ?, [, \)' >&2
         exit 2
         ;;
 esac
@@ -105,6 +106,33 @@ assert_reports_version() {
             exit 1
             ;;
     esac
+}
+
+# --arch is checked against the host, but --no-build can reuse a build tree
+# produced for another architecture. Inspect the object file as well so a stale
+# x86_64 CLI cannot be published under an arm64 name (or the reverse).
+assert_binary_arch() {
+    local binary="$1" description has_amd64=0 has_arm64=0
+    if ! command -v file >/dev/null 2>&1; then
+        echo "error: file is required to validate the architecture of $binary" >&2
+        exit 1
+    fi
+    description="$(file -b "$binary")"
+    case "$description" in
+        *x86_64*|*x86-64*) has_amd64=1 ;;
+    esac
+    case "$description" in
+        *arm64*|*aarch64*|*Aarch64*) has_arm64=1 ;;
+    esac
+    if [ "$has_amd64" -eq 1 ] && [ "$has_arm64" -eq 1 ]; then
+        echo "error: $binary is a universal binary; this packager needs a single-architecture build" >&2
+        exit 1
+    fi
+    if { [ "$ARCH" = "amd64" ] && [ "$has_amd64" -ne 1 ]; } ||
+       { [ "$ARCH" = "arm64" ] && [ "$has_arm64" -ne 1 ]; }; then
+        echo "error: $binary is not an $ARCH binary (file reports: $description)" >&2
+        exit 1
+    fi
 }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[1]}")/../.." && pwd)"

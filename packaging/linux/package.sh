@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build the CLI and the Qt6 GUI in Release mode and package them as .deb/.rpm.
 #
-# Used by the release workflow; also runnable locally on Debian/Ubuntu hosts
-# with cmake, Qt6 dev packages, nfpm and the usual build dependencies.
+# Packaging entry point for Linux releases; also runnable locally on
+# Debian/Ubuntu hosts with cmake, Qt6 dev packages, nfpm and the usual build
+# dependencies.
 set -euo pipefail
 
 usage() {
@@ -43,6 +44,8 @@ for bin in "$BUILD_DIR/torrent_builder" "$BUILD_DIR/torrent_builder_gui"; do
 done
 
 assert_reports_version "$BUILD_DIR/torrent_builder"
+assert_binary_arch "$BUILD_DIR/torrent_builder"
+assert_binary_arch "$BUILD_DIR/torrent_builder_gui"
 
 if ! command -v nfpm >/dev/null 2>&1; then
     echo "error: nfpm not found in PATH" >&2
@@ -65,7 +68,7 @@ BUILD_DIR_SED="$(printf '%s' "$BUILD_DIR" | sed -e 's/[\\&#]/\\&/g' -e "s/'/''/g
 sed -e "s#@VERSION@#${VERSION}#g" -e "s#@ARCH@#${ARCH}#g" -e "s#@BUILD_DIR@#${BUILD_DIR_SED}#g" \
     packaging/linux/nfpm.yaml.in > "$BUILD_DIR/nfpm.yaml"
 
-TMP_OUT="$(mktemp -d)"
+TMP_OUT="$(mktemp -d "${TMPDIR:-/tmp}/torrent-builder-nfpm.XXXXXX")"
 trap 'rm -rf "$TMP_OUT"' EXIT
 
 nfpm package -p deb -f "$BUILD_DIR/nfpm.yaml" -t "$TMP_OUT"

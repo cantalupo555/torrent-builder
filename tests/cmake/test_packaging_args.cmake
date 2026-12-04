@@ -120,15 +120,24 @@ expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "must not contain glob characte
 expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "must not contain glob characters"
     "rejects ? in --build-dir"
     ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} --build-dir "out?1")
+expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "must not contain glob characters"
+    "rejects a backslash in --build-dir"
+    ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} --build-dir "out\\release")
 expect_exit_message("${TEST_PACKAGING_SCRIPT}" 1 "expected binary not found"
     "accepts valid options and checks the binaries before nfpm"
     --version 1.0.0 --arch ${host_arch} --no-build --build-dir /nonexistent-tb-build)
+expect_exit_message("${TEST_PACKAGING_SCRIPT}" 1 "expected binary not found"
+    "accepts a prerelease version"
+    --version 2.0.0-rc1 --arch ${host_arch} --no-build --build-dir /nonexistent-tb-build)
+expect_exit_message("${TEST_PACKAGING_SCRIPT}" 1 "expected binary not found"
+    "accepts build metadata"
+    --version 2.0.0+build --arch ${host_arch} --no-build --build-dir /nonexistent-tb-build)
 
 # Build the stub tree through bash so the paths and permissions match what the
 # packager sees. A native CMake on Windows would write /tmp/... to the drive
 # root instead of the MSYS mount.
 set(stub_setup [=[
-dir="$(mktemp -d)"
+dir="$(mktemp -d "${TMPDIR:-/tmp}/tb-stub.XXXXXXXX")"
 cat > "$dir/torrent_builder" <<'STUB'
 #!/bin/sh
 printf 'torrent_builder 9.9.9\r\n'
@@ -154,20 +163,89 @@ expect_exit_message("${TEST_PACKAGING_SCRIPT}" 1
     --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${stub_dir}")
 execute_process(COMMAND "${TEST_BASH}" -c "rm -rf -- '${stub_dir}'")
 
+# Architecture cases: a version-correct build tree whose object files report
+# the other architecture, a universal binary, or the other architecture only for
+# the GUI. The wrappers put a fake file(1) on PATH so the test works on every
+# host and the guards, not the C++ build, decide the result.
+set(arch_setup [=[
+set -e
+script="$1"; host_arch="$2"; other_arch="$3"
+dir="$(mktemp -d "${TMPDIR:-/tmp}/tb-arch.XXXXXXXX")"
+cat > "$dir/torrent_builder" <<'STUB'
+#!/bin/sh
+printf 'torrent_builder 1.0.0\n'
+STUB
+cat > "$dir/torrent_builder_gui" <<'STUB'
+#!/bin/sh
+exit 0
+STUB
+chmod +x "$dir/torrent_builder" "$dir/torrent_builder_gui"
+mkdir -p "$dir/bin"
+cat > "$dir/bin/file" <<'STUB'
+#!/bin/sh
+fake="${TB_FAKE_ARCH:-amd64}"
+case "$*" in
+    *torrent_builder_gui*) fake="${TB_FAKE_GUI_ARCH:-$fake}" ;;
+esac
+if [ "$fake" = "universal" ]; then
+    echo "Mach-O universal binary with 2 architectures: [x86_64] [arm64]"
+elif [ "$fake" = "arm64" ]; then
+    echo "ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV)"
+else
+    echo "ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)"
+fi
+STUB
+chmod +x "$dir/bin/file"
+cat > "$dir/run.sh" <<EOF
+#!/bin/sh
+PATH="$dir/bin:\$PATH" TB_FAKE_ARCH="$other_arch" TB_FAKE_GUI_ARCH="$other_arch" exec "$script" "\$@"
+EOF
+cat > "$dir/run-gui.sh" <<EOF
+#!/bin/sh
+PATH="$dir/bin:\$PATH" TB_FAKE_ARCH="$host_arch" TB_FAKE_GUI_ARCH="$other_arch" exec "$script" "\$@"
+EOF
+cat > "$dir/run-universal.sh" <<EOF
+#!/bin/sh
+PATH="$dir/bin:\$PATH" TB_FAKE_ARCH=universal TB_FAKE_GUI_ARCH=universal exec "$script" "\$@"
+EOF
+chmod +x "$dir/run.sh" "$dir/run-gui.sh" "$dir/run-universal.sh"
+printf '%s\n' "$dir"
+]=])
+execute_process(
+    COMMAND "${TEST_BASH}" -c "${arch_setup}" _ "${TEST_PACKAGING_SCRIPT}" "${host_arch}" "${other_arch}"
+    OUTPUT_VARIABLE arch_dir
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE arch_rc)
+if(NOT arch_rc EQUAL 0 OR NOT arch_dir)
+    message(FATAL_ERROR "could not create the architecture test tree")
+endif()
+expect_exit_message("${arch_dir}/run.sh" 1
+    "is not an ${host_arch} binary"
+    "rejects a build tree from another architecture"
+    --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}")
+expect_exit_message("${arch_dir}/run-gui.sh" 1
+    "torrent_builder_gui is not an ${host_arch} binary"
+    "rejects a GUI binary from another architecture"
+    --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}")
+expect_exit_message("${arch_dir}/run-universal.sh" 1
+    "universal binary"
+    "rejects a universal binary"
+    --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}")
+execute_process(COMMAND "${TEST_BASH}" -c "rm -rf -- '${arch_dir}'")
+
 # Rendering case: a fake nfpm captures the generated config and a fake strip
 # records its arguments instead of touching the shell stubs. The assertion
 # lives in bash so the paths are the ones the scripts see (native CMake
-# resolves /tmp differently on Windows). The build dir mixes #, &, an
-# apostrophe and a backslash so every escape branch in package.sh is
-# exercised. The dist dir is a nested path that does not exist yet, so the
-# assets prove the packager creates it (plain mkdir would fail on the missing
-# parent).
+# resolves /tmp differently on Windows). The build dir mixes #, & and an
+# apostrophe so the sed replacement escaping is exercised. The dist dir is a
+# nested path that does not exist yet, so the assets prove the packager creates
+# it (plain mkdir would fail on the missing parent).
 set(render_setup [=[
 set -e
 script="$1"; arch="$2"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/tb-render.XXXXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
-build="$tmp/out #1 & a'b\\c"
+build="$tmp/out #1 & a'b c"
 mkdir -p "$build" "$tmp/bin"
 cat > "$build/torrent_builder" <<'STUB'
 #!/bin/sh
@@ -199,8 +277,17 @@ if [ -n "$out" ] && [ -n "$pkg" ]; then
 fi
 exit 0
 STUB
-chmod +x "$tmp/bin/strip" "$tmp/bin/nfpm"
+cat > "$tmp/bin/file" <<'STUB'
+#!/bin/sh
+if [ "${TB_FAKE_ARCH:-amd64}" = "arm64" ]; then
+    echo "ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV)"
+else
+    echo "ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)"
+fi
+STUB
+chmod +x "$tmp/bin/strip" "$tmp/bin/nfpm" "$tmp/bin/file"
 PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm.yaml" TB_STRIP_CAPTURE="$tmp/strip.args" \
+    TB_FAKE_ARCH="$arch" \
     "$script" --version 1.0.0 --arch "$arch" --no-build --build-dir "$build" \
     --dist-dir "$tmp/dist/nested"
 for asset in \
@@ -248,6 +335,18 @@ if ! grep -Fq "arch: ${arch}" "$tmp/nfpm.yaml"; then
     cat "$tmp/nfpm.yaml" >&2
     exit 1
 fi
+# The version floors are what make the packages refuse a libtorrent older than
+# the build requires; a dropped dependency line only fails at install time.
+for dep in \
+    '- libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10)' \
+    '- rb_libtorrent >= 2.0.10'
+do
+    if ! grep -Fq -- "$dep" "$tmp/nfpm.yaml"; then
+        echo "rendered config does not contain: $dep" >&2
+        cat "$tmp/nfpm.yaml" >&2
+        exit 1
+    fi
+done
 ]=])
 execute_process(
     COMMAND "${TEST_BASH}" -c "${render_setup}" _ "${TEST_PACKAGING_SCRIPT}" "${host_arch}"

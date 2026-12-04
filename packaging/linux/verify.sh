@@ -71,6 +71,51 @@ if [ -n "$RPM" ]; then
     RPM="$(abs_path "$RPM")"
 fi
 
+DEB_PATHS=(
+    ./usr/bin/torrent_builder
+    ./usr/bin/torrent_builder_gui
+    ./usr/share/applications/torrent-builder.desktop
+    ./usr/share/icons/hicolor/scalable/apps/torrent-builder.svg
+    ./usr/share/icons/hicolor/256x256/apps/torrent-builder.png
+    ./usr/share/doc/torrent-builder/README.md
+    ./usr/share/doc/torrent-builder/copyright
+)
+DEB_DEPS=(
+    'libc6 (>= 2.39)'
+    'libstdc++6 (>= 13)'
+    'libqt6widgets6t64 | libqt6widgets6'
+    'libqt6gui6t64 | libqt6gui6'
+    'libqt6core6t64 | libqt6core6'
+    'libqt6dbus6t64 | libqt6dbus6'
+    'libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10)'
+    'libssl3t64 | libssl3'
+    'libxcb-cursor0'
+    'curl'
+)
+RPM_PATHS=(
+    /usr/bin/torrent_builder
+    /usr/bin/torrent_builder_gui
+    /usr/share/applications/torrent-builder.desktop
+    /usr/share/icons/hicolor/scalable/apps/torrent-builder.svg
+    /usr/share/icons/hicolor/256x256/apps/torrent-builder.png
+    /usr/share/doc/torrent-builder/README.md
+    /usr/share/doc/torrent-builder/copyright
+)
+RPM_DEPS=(
+    'glibc >= 2.39'
+    'libstdc++ >= 13'
+    'libQt6Widgets.so.6()(64bit)'
+    'libQt6Gui.so.6()(64bit)'
+    'libQt6Core.so.6()(64bit)'
+    'libQt6DBus.so.6()(64bit)'
+    'libtorrent-rasterbar.so.2.0()(64bit)'
+    'rb_libtorrent >= 2.0.10'
+    'libssl.so.3()(64bit)'
+    'libcrypto.so.3()(64bit)'
+    'libxcb-cursor.so.0()(64bit)'
+    'curl'
+)
+
 echo "==> Checking .deb contents and metadata"
 if ! command -v dpkg-deb >/dev/null 2>&1; then
     echo "error: dpkg-deb is required to inspect the package" >&2
@@ -78,35 +123,23 @@ if ! command -v dpkg-deb >/dev/null 2>&1; then
 fi
 
 CONTENTS="$(dpkg-deb -c "$DEB")"
-for path in \
-    ./usr/bin/torrent_builder \
-    ./usr/bin/torrent_builder_gui \
-    ./usr/share/applications/torrent-builder.desktop \
-    ./usr/share/icons/hicolor/scalable/apps/torrent-builder.svg \
-    ./usr/share/icons/hicolor/256x256/apps/torrent-builder.png \
-    ./usr/share/doc/torrent-builder/README.md \
-    ./usr/share/doc/torrent-builder/copyright
-do
+for path in "${DEB_PATHS[@]}"; do
     if ! printf '%s\n' "$CONTENTS" | grep -qE "[[:space:]]${path}\$"; then
         echo "error: $path missing from $DEB" >&2
         exit 1
     fi
 done
 
-META="$(dpkg-deb -I "$DEB")"
-for dep in \
-    'libc6 (>= 2.39)' \
-    'libstdc++6 (>= 13)' \
-    'libqt6widgets6t64 | libqt6widgets6' \
-    'libqt6gui6t64 | libqt6gui6' \
-    'libqt6core6t64 | libqt6core6' \
-    'libqt6dbus6t64 | libqt6dbus6' \
-    'libtorrent-rasterbar2.0t64 | libtorrent-rasterbar2.0' \
-    'libssl3t64 | libssl3' \
-    'libxcb-cursor0' \
-    'curl'
-do
-    if ! printf '%s\n' "$META" | grep -qF "$dep"; then
+# Compare whole Depends entries: grepping the entire control file would let a
+# Recommends entry, a Description word, or a package such as libcurl4 satisfy
+# the expected "curl".
+DEB_DEPENDS="$(dpkg-deb -f "$DEB" Depends)"
+for dep in "${DEB_DEPS[@]}"; do
+    if ! printf '%s\n' "$DEB_DEPENDS" |
+        tr ',' '\n' |
+        sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' |
+        grep -qxF "$dep"
+    then
         echo "error: dependency '$dep' missing from $DEB" >&2
         exit 1
     fi
@@ -115,36 +148,16 @@ done
 if [ -n "$RPM" ]; then
     if command -v rpm >/dev/null 2>&1; then
         echo "==> Checking .rpm metadata and contents"
-        RPM_DEPS="$(rpm -qpR "$RPM")"
-        for dep in \
-            'glibc >= 2.39' \
-            'libstdc++ >= 13' \
-            'libQt6Widgets.so.6()(64bit)' \
-            'libQt6Gui.so.6()(64bit)' \
-            'libQt6Core.so.6()(64bit)' \
-            'libQt6DBus.so.6()(64bit)' \
-            'libtorrent-rasterbar.so.2.0()(64bit)' \
-            'libssl.so.3()(64bit)' \
-            'libcrypto.so.3()(64bit)' \
-            'libxcb-cursor.so.0()(64bit)' \
-            'curl'
-        do
-            if ! printf '%s\n' "$RPM_DEPS" | grep -qF "$dep"; then
+        RPM_DEPENDS="$(rpm -qpR "$RPM")"
+        for dep in "${RPM_DEPS[@]}"; do
+            if ! printf '%s\n' "$RPM_DEPENDS" | grep -qxF "$dep"; then
                 echo "error: dependency '$dep' missing from $RPM" >&2
                 exit 1
             fi
         done
         RPM_FILES="$(rpm -qlp "$RPM")"
-        for path in \
-            /usr/bin/torrent_builder \
-            /usr/bin/torrent_builder_gui \
-            /usr/share/applications/torrent-builder.desktop \
-            /usr/share/icons/hicolor/scalable/apps/torrent-builder.svg \
-            /usr/share/icons/hicolor/256x256/apps/torrent-builder.png \
-            /usr/share/doc/torrent-builder/README.md \
-            /usr/share/doc/torrent-builder/copyright
-        do
-            if ! printf '%s\n' "$RPM_FILES" | grep -qx "$path"; then
+        for path in "${RPM_PATHS[@]}"; do
+            if ! printf '%s\n' "$RPM_FILES" | grep -qxF "$path"; then
                 echo "error: $path missing from $RPM" >&2
                 exit 1
             fi
@@ -173,7 +186,9 @@ docker run --rm \
     ubuntu:24.04 bash -c '
         set -euo pipefail
         apt-get update -qq
-        apt-get install -y -qq /tmp/torrent-builder.deb xvfb xauth
+        # Recommends could mask a missing runtime dependency; install only
+        # Depends to prove the declared package metadata is sufficient.
+        apt-get install -y -qq --no-install-recommends /tmp/torrent-builder.deb xvfb xauth
         xvfb-run -a torrent_builder_gui --smoke-test
         reported="$(torrent_builder --version)"
         echo "$reported"
@@ -187,10 +202,16 @@ docker run --rm \
     '
 
 if [ -n "$RPM" ]; then
+    # Pass the same dependency and content lists the host checks use, so the
+    # container cannot pass after a Requires entry is dropped.
+    RPM_DEP_LIST="$(printf '%s\n' "${RPM_DEPS[@]}")"
+    RPM_PATH_LIST="$(printf '%s\n' "${RPM_PATHS[@]}")"
     echo "==> Installing $(basename "$RPM") in fedora:latest and running the GUI smoke test"
     docker run --rm \
         -v "$RPM:/tmp/torrent-builder.rpm:ro" \
         -e TB_EXPECTED_VERSION="${VERSION}" \
+        -e TB_RPM_DEPS="$RPM_DEP_LIST" \
+        -e TB_RPM_PATHS="$RPM_PATH_LIST" \
         fedora:latest bash -c '
             set -euo pipefail
             dnf -y -q install /tmp/torrent-builder.rpm xorg-x11-server-Xvfb
@@ -205,20 +226,23 @@ if [ -n "$RPM" ]; then
                 esac
             fi
 
-            rpm -qpR /tmp/torrent-builder.rpm
-            rpm -qpR /tmp/torrent-builder.rpm | grep -qF "libQt6Widgets.so.6()(64bit)"
-            rpm -qpR /tmp/torrent-builder.rpm | grep -qF "libtorrent-rasterbar.so.2.0()(64bit)"
-            rpm -qpR /tmp/torrent-builder.rpm | grep -qF "glibc >= 2.39"
-            rpm -qpR /tmp/torrent-builder.rpm | grep -qF "libstdc++ >= 13"
-            rpm -qpR /tmp/torrent-builder.rpm | grep -qF "curl"
+            rpm -qpR /tmp/torrent-builder.rpm > /tmp/rpm-deps
+            while IFS= read -r dep; do
+                [ -z "$dep" ] && continue
+                if ! grep -qxF "$dep" /tmp/rpm-deps; then
+                    echo "error: dependency '"'"'$dep'"'"' missing from RPM" >&2
+                    exit 1
+                fi
+            done <<< "$TB_RPM_DEPS"
 
-            rpm -qlp /tmp/torrent-builder.rpm | grep -qx "/usr/bin/torrent_builder"
-            rpm -qlp /tmp/torrent-builder.rpm | grep -qx "/usr/bin/torrent_builder_gui"
-            rpm -qlp /tmp/torrent-builder.rpm | grep -qx "/usr/share/applications/torrent-builder.desktop"
-            rpm -qlp /tmp/torrent-builder.rpm | grep -qx "/usr/share/icons/hicolor/scalable/apps/torrent-builder.svg"
-            rpm -qlp /tmp/torrent-builder.rpm | grep -qx "/usr/share/icons/hicolor/256x256/apps/torrent-builder.png"
-            rpm -qlp /tmp/torrent-builder.rpm | grep -qx "/usr/share/doc/torrent-builder/README.md"
-            rpm -qlp /tmp/torrent-builder.rpm | grep -qx "/usr/share/doc/torrent-builder/copyright"
+            rpm -qlp /tmp/torrent-builder.rpm > /tmp/rpm-files
+            while IFS= read -r path; do
+                [ -z "$path" ] && continue
+                if ! grep -qxF "$path" /tmp/rpm-files; then
+                    echo "error: $path missing from RPM" >&2
+                    exit 1
+                fi
+            done <<< "$TB_RPM_PATHS"
         '
 fi
 

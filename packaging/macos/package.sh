@@ -26,6 +26,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/../common.sh"
 
 QT_PREFIX="$(brew --prefix qt)"
 OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+HOMEBREW_PREFIX="$(brew --prefix)"
 MACDEPLOYQT="$QT_PREFIX/bin/macdeployqt"
 if [ ! -x "$MACDEPLOYQT" ]; then
     echo "error: macdeployqt not found at $MACDEPLOYQT" >&2
@@ -58,6 +59,10 @@ if [ ! -x "$BUILD_DIR/torrent_builder" ]; then
     exit 1
 fi
 
+assert_reports_version "$BUILD_DIR/torrent_builder"
+assert_binary_arch "$BUILD_DIR/torrent_builder"
+assert_binary_arch "$APP/Contents/MacOS/torrent_builder_gui"
+
 if command -v strip >/dev/null 2>&1; then
     strip -x "$BUILD_DIR/torrent_builder"
     strip -x "$APP/Contents/MacOS/torrent_builder_gui"
@@ -86,12 +91,23 @@ echo "==> Bundling Homebrew dylibs (libtorrent, OpenSSL)"
     -p "@executable_path/../Frameworks/"
 
 # Any dependency still pointing at a Homebrew prefix means the bundle will not
-# start on a machine without Homebrew installed.
+# start on a machine without Homebrew installed. Include the prefix reported by
+# brew itself so custom installations are caught as well as the two defaults.
+homebrew_refs() {
+    local target="$1" dep
+    while IFS= read -r dep; do
+        case "$dep" in
+            "$HOMEBREW_PREFIX"/*|/opt/homebrew/*|/usr/local/*) printf '%s\n' "$dep" ;;
+        esac
+    done < <(otool -L "$target" | awk 'NR > 1 { print $1 }')
+}
+
 check_no_homebrew_refs() {
-    local target="$1"
-    if otool -L "$target" | grep -Eq '(/opt/homebrew|/usr/local)/'; then
+    local target="$1" refs
+    refs="$(homebrew_refs "$target")"
+    if [ -n "$refs" ]; then
         echo "error: $target still references Homebrew paths:" >&2
-        otool -L "$target" | grep -E '(/opt/homebrew|/usr/local)/' >&2
+        printf '%s\n' "$refs" >&2
         exit 1
     fi
 }
@@ -128,7 +144,7 @@ while IFS= read -r dep; do
             install_name_tool -change "$dep" \
                 "@executable_path/../Frameworks/${dep#@rpath/}" "$OFFSCREEN_PLUGIN"
             ;;
-        /opt/homebrew/*|/usr/local/*)
+        "$HOMEBREW_PREFIX"/*|/opt/homebrew/*|/usr/local/*)
             case "$dep" in
                 */lib/*.framework/*)
                     install_name_tool -change "$dep" \
@@ -155,6 +171,7 @@ mkdir -p "$DIST_DIR"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/torrent-builder-dmg.XXXXXX")"
 MOUNT=""
 ZIP_STAGE=""
+ZIP_CHECK=""
 cleanup() {
     if [ -n "$MOUNT" ]; then
         hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
@@ -162,6 +179,9 @@ cleanup() {
     fi
     if [ -n "$ZIP_STAGE" ]; then
         rm -rf "$ZIP_STAGE"
+    fi
+    if [ -n "$ZIP_CHECK" ]; then
+        rm -rf "$ZIP_CHECK"
     fi
     rm -rf "$STAGE"
 }
@@ -194,6 +214,10 @@ codesign --force --deep --sign - "$STAGE/Torrent Builder.app"
 codesign --force --sign - "$STAGE/CLI/torrent_builder" "$STAGE"/CLI/lib/*.dylib
 codesign --verify --deep --strict "$STAGE/Torrent Builder.app"
 
+# Check the CLI before writing the DMG: a --no-build tree from another version
+# must not leave a mislabeled disk image in the output directory.
+assert_reports_version "$STAGE/CLI/torrent_builder"
+
 DMG="$DIST_DIR/torrent_builder_${VERSION}_macos_${ARCH}.dmg"
 rm -f "$DMG"
 echo "==> Creating $(basename "$DMG")"
@@ -201,24 +225,49 @@ hdiutil create -volname "Torrent Builder ${VERSION}" -srcfolder "$STAGE" -ov -fo
 hdiutil verify "$DMG"
 
 echo "==> Running packaged smoke tests"
-MOUNT="$(mktemp -d)"
+MOUNT="$(mktemp -d "${TMPDIR:-/tmp}/torrent-builder-mount.XXXXXX")"
 hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG" >/dev/null
 QT_QPA_PLATFORM=offscreen "$MOUNT/Torrent Builder.app/Contents/MacOS/torrent_builder_gui" --smoke-test
 codesign --verify --deep --strict "$MOUNT/Torrent Builder.app"
 assert_reports_version "$MOUNT/CLI/torrent_builder"
 
 # Keep publishing the standalone CLI zip: torrent_builder update looks for
-# exactly this asset name on macOS.
+# exactly this asset name on macOS. Bundle its dylibs under .torrent_builder/lib
+# (the updater installs that folder next to the binary) so a machine without
+# Homebrew can run the updated CLI.
 codesign --verify --strict "$BUILD_DIR/torrent_builder"
 CLI_ZIP="$DIST_DIR/torrent_builder_${VERSION}_macos_${ARCH}.zip"
 rm -f "$CLI_ZIP"
 ZIP_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/torrent-builder-cli.XXXXXX")"
+mkdir -p "$ZIP_STAGE/.torrent_builder/lib"
 cp "$BUILD_DIR/torrent_builder" "$ZIP_STAGE/torrent_builder"
-echo "==> Running standalone CLI smoke test"
-assert_reports_version "$ZIP_STAGE/torrent_builder"
+"$DYLIBBUNDLER" -of -cd -b \
+    -x "$ZIP_STAGE/torrent_builder" \
+    -d "$ZIP_STAGE/.torrent_builder/lib" \
+    -p "@executable_path/.torrent_builder/lib/"
+check_no_homebrew_refs "$ZIP_STAGE/torrent_builder"
+while IFS= read -r dylib; do
+    check_no_homebrew_refs "$dylib"
+done < <(find "$ZIP_STAGE/.torrent_builder/lib" -type f -name '*.dylib')
+if ! find "$ZIP_STAGE/.torrent_builder/lib" -maxdepth 1 -name '*.dylib' -print -quit | grep -q .; then
+    echo "error: no dylibs bundled for the self-update CLI" >&2
+    exit 1
+fi
+codesign --force --sign - "$ZIP_STAGE/torrent_builder" "$ZIP_STAGE"/.torrent_builder/lib/*.dylib
+codesign --verify --strict "$ZIP_STAGE/torrent_builder"
 CLI_ZIP_ABS="$(cd "$DIST_DIR" && pwd)/$(basename "$CLI_ZIP")"
-( cd "$ZIP_STAGE" && ditto -c -k torrent_builder "$CLI_ZIP_ABS" )
+( cd "$ZIP_STAGE" && ditto -c -k . "$CLI_ZIP_ABS" )
 rm -rf "$ZIP_STAGE"
 ZIP_STAGE=""
+
+# Run the smoke test from the finished archive, not from the staging copy: a
+# malformed zip or a missing root torrent_builder entry must fail here instead
+# of during the updater's extraction.
+echo "==> Smoke-testing the archived CLI"
+ZIP_CHECK="$(mktemp -d "${TMPDIR:-/tmp}/torrent-builder-zip.XXXXXX")"
+ditto -x -k "$CLI_ZIP" "$ZIP_CHECK"
+assert_reports_version "$ZIP_CHECK/torrent_builder"
+rm -rf "$ZIP_CHECK"
+ZIP_CHECK=""
 
 ls -la "$DMG" "$CLI_ZIP"

@@ -70,6 +70,27 @@ bool create_mock_zip(const std::string &dest_path, const std::string &binary_con
     fs::remove_all(staging);
     return rc == 0;
 }
+
+bool create_mock_zip_with_libs(const std::string &dest_path, const std::string &binary_content)
+{
+    fs::path staging = test_support::unique_temp_dir("tb_mock_zip_libs");
+    {
+        std::ofstream f(staging / "torrent_builder", std::ios::binary);
+        f << binary_content;
+    }
+    fs::permissions(staging / "torrent_builder", fs::perms::owner_all);
+    fs::create_directories(staging / ".torrent_builder" / "lib");
+    {
+        std::ofstream f(staging / ".torrent_builder" / "lib" / "libtorrent-test.dylib", std::ios::binary);
+        f << "mock dylib";
+    }
+
+    fs::remove(dest_path);
+    std::string cmd = "cd \"" + staging.string() + "\" && zip -r \"" + dest_path + "\" torrent_builder .torrent_builder > /dev/null 2>&1";
+    int rc = std::system(cmd.c_str());
+    fs::remove_all(staging);
+    return rc == 0;
+}
 #endif
 }
 
@@ -902,6 +923,40 @@ TEST_F(PerformUpdateTest, FailsIfNewBinaryMissing)
     write_file("current_bin", "old");
 
     EXPECT_THROW(Updater::perform_update(newbin, current), std::runtime_error);
+}
+
+TEST_F(PerformUpdateTest, InstallsBundledMacosLibraries)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, AcceptsMacosZipWithoutBundledLibraries)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
 }
 
 class PerformRollbackTest : public ::testing::Test
