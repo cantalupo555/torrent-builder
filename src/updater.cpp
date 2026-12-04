@@ -972,6 +972,27 @@ UpdateResult Updater::perform_update(const std::string &new_binary_path, const s
             throw std::runtime_error("Failed to extract macOS zip archive");
         }
 
+        // The self-update zip carries its dylibs under .torrent_builder/lib and
+        // the CLI links with @executable_path/.torrent_builder/lib, so install
+        // that folder next to the binary before replacing it. Older zips do not
+        // have it and keep using the system or Homebrew libraries.
+        fs::path bundled_libs = temp_dir / ".torrent_builder";
+        if (fs::exists(bundled_libs))
+        {
+            fs::path install_dir = fs::path(current_binary_path).parent_path();
+            fs::path installed_libs = install_dir / ".torrent_builder";
+            std::error_code ec;
+            fs::remove_all(installed_libs, ec);
+            ec.clear();
+            fs::rename(bundled_libs, installed_libs, ec);
+            if (ec)
+            {
+                fs::remove_all(temp_dir);
+                throw std::runtime_error("Failed to install macOS CLI libraries: " + ec.message());
+            }
+            log_message("Installed macOS CLI libraries in " + installed_libs.string(), LogLevel::INFO);
+        }
+
         new_path = (temp_dir / "torrent_builder").string();
     }
 #endif

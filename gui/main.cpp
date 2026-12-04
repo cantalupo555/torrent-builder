@@ -9,6 +9,10 @@ int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("torrent-builder-gui"));
     app.setOrganizationName(QStringLiteral("torrent-builder"));
+    // Wayland derives the window app_id from the desktop file name, so it must
+    // match the installed torrent-builder.desktop entry (StartupWMClass only
+    // covers X11).
+    QGuiApplication::setDesktopFileName(QStringLiteral("torrent-builder"));
 
     // Qt 6 registers only types declared with Q_DECLARE_METATYPE for queued
     // connections; register the progress payload before MainWindow connects it.

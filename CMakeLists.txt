@@ -209,6 +209,13 @@ if(TB_ENABLE_GUI AND Qt6_FOUND)
                 "torrent_builder_gui must be a macOS app bundle; "
                 "the documented run and install paths expect .app.")
         endif()
+        # The macOS packager installs the bundle as "Torrent Builder.app";
+        # keep the Info.plist name and identifier aligned with that branding.
+        set_target_properties(torrent_builder_gui PROPERTIES
+            MACOSX_BUNDLE_BUNDLE_NAME "Torrent Builder"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.cantalupo555.torrent-builder"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
     endif()
 
     target_include_directories(torrent_builder_gui PRIVATE
@@ -319,6 +326,49 @@ add_test(NAME cmake_version_prerelease
 add_test(NAME cmake_version_fallback
     COMMAND ${CMAKE_COMMAND}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_version_fallback.cmake)
+
+# Argument validation for the packaging scripts (shared parser in
+# packaging/common.sh). The argument cases exit before building; the render
+# case drives the packager with stub strip/nfpm binaries.
+find_program(TB_TEST_BASH bash)
+if(TB_TEST_BASH)
+    add_test(NAME packaging_args
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_BASH=${TB_TEST_BASH}
+            -DTEST_PACKAGING_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/package.sh
+            -DTEST_VERIFY_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/verify.sh
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_args.cmake)
+
+    add_test(NAME packaging_verify
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_BASH=${TB_TEST_BASH}
+            -DTEST_VERIFY_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/verify.sh
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_verify.cmake)
+endif()
+
+# The Windows packager can run its no-build path with stubbed MSYS2 tools, so
+# the zip checks have regression coverage on the Linux/macOS runners too. Skip
+# Windows itself: the stub relies on POSIX shell scripts and a restricted PATH.
+find_program(TB_TEST_UNZIP unzip)
+find_program(TB_TEST_ZIP zip)
+if(TB_TEST_BASH AND TB_TEST_UNZIP AND TB_TEST_ZIP AND NOT WIN32)
+    add_test(NAME packaging_windows
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_BASH=${TB_TEST_BASH}
+            -DTEST_WINDOWS_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/package.sh
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_windows.cmake)
+    set_tests_properties(packaging_windows PROPERTIES TIMEOUT 120)
+endif()
+
+# The bundle metadata only exists on macOS, where the regular build job runs
+# ctest; a typo here would otherwise only surface during a tagged release.
+if(APPLE AND TARGET torrent_builder_gui)
+    add_test(NAME macos_bundle_metadata
+        COMMAND ${CMAKE_COMMAND}
+            "-DTEST_PLIST=$<TARGET_BUNDLE_DIR:torrent_builder_gui>/Contents/Info.plist"
+            "-DTEST_EXPECTED_VERSION=${PROJECT_VERSION}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_macos_bundle.cmake)
+endif()
 
 # The forwarding case needs an OpenSSL prefix that FindOpenSSL accepts on every
 # platform; OPENSSL_ROOT_DIR is often empty when the system installation was
