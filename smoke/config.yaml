@@ -1,0 +1,3 @@
+# timeout: seconds to wait for a fixture; 0 disables the timeout.
+timeout: 0
+retries: 3
