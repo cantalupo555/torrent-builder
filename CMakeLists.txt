@@ -196,8 +196,8 @@ if(TB_ENABLE_GUI AND Qt6_FOUND)
     )
 
     # MACOSX_BUNDLE is ignored outside Apple platforms. On macOS it makes the
-    # target a build/torrent_builder_gui.app bundle, matching the README and
-    # the macdeployqt packaging planned for the release workflow.
+    # target a build/"Torrent Builder.app" bundle (the bundle name set below),
+    # matching the macdeployqt packaging planned for the release workflow.
     qt_add_executable(torrent_builder_gui MACOSX_BUNDLE ${GUI_SOURCES})
 
     # The README and release packaging assume a macOS .app bundle. Fail loudly
