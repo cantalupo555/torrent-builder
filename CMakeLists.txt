@@ -255,6 +255,16 @@ if(TARGET torrent_builder_gui AND UNIX AND NOT APPLE)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 30
     )
+    add_test(NAME gui_version COMMAND torrent_builder_gui --version)
+    set_tests_properties(gui_version PROPERTIES
+        PASS_REGULAR_EXPRESSION "torrent-builder-gui (dev|[0-9]+\\.[0-9]+\\.[0-9]+.*)"
+        TIMEOUT 30
+    )
+    add_test(NAME gui_version_after_smoke_arg COMMAND torrent_builder_gui --smoke-test --version)
+    set_tests_properties(gui_version_after_smoke_arg PROPERTIES
+        PASS_REGULAR_EXPRESSION "torrent-builder-gui (dev|[0-9]+\\.[0-9]+\\.[0-9]+.*)"
+        TIMEOUT 30
+    )
 endif()
 
 file(GLOB TEST_SOURCES tests/*.cpp)
