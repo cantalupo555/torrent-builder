@@ -248,6 +248,17 @@ if(TARGET torrent_builder_gui AND UNIX AND NOT APPLE)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 30
     )
+    add_test(NAME gui_version
+        COMMAND ${CMAKE_COMMAND}
+            "-DTEST_GUI_BIN=$<TARGET_FILE:torrent_builder_gui>"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_gui_version.cmake)
+    set_tests_properties(gui_version PROPERTIES TIMEOUT 30)
+    add_test(NAME gui_version_after_smoke_arg
+        COMMAND ${CMAKE_COMMAND}
+            "-DTEST_GUI_BIN=$<TARGET_FILE:torrent_builder_gui>"
+            "-DTEST_GUI_ARGS=--smoke-test;--version"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_gui_version.cmake)
+    set_tests_properties(gui_version_after_smoke_arg PROPERTIES TIMEOUT 30)
 endif()
 
 file(GLOB TEST_SOURCES tests/*.cpp)
@@ -319,6 +330,7 @@ add_test(NAME cmake_version_prerelease
 add_test(NAME cmake_version_fallback
     COMMAND ${CMAKE_COMMAND}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_version_fallback.cmake)
+
 
 # The forwarding case needs an OpenSSL prefix that FindOpenSSL accepts on every
 # platform; OPENSSL_ROOT_DIR is often empty when the system installation was
