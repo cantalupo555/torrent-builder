@@ -1,0 +1,88 @@
+name: torrent-builder
+arch: @ARCH@
+platform: linux
+# nfpm parses this as semver and molds the format-specific version, so a
+# prerelease such as 1.0.0-rc1 becomes 1.0.0~rc1 for deb and rpm and sorts
+# below the final 1.0.0.
+version: @VERSION@
+section: utils
+priority: optional
+maintainer: cantalupo555 <cantalupo@protonmail.com>
+description: |
+  CLI and Qt6 desktop GUI for creating .torrent files from files and directories.
+  Supports v1, v2, and hybrid torrents with multi-threaded hashing.
+vendor: cantalupo555
+homepage: https://github.com/cantalupo555/torrent-builder
+license: MIT
+
+# Ubuntu 24.04 and Debian 13 renamed several libraries during the time_t
+# transition (the "t64" suffix). The t64 names are what the supported build
+# baseline provides; keep the classic names as a fallback for derivatives that
+# kept them and still meet the glibc/libstdc++ floor below.
+depends:
+  - libc6 (>= 2.39)
+  - libstdc++6 (>= 13)
+  - libqt6widgets6t64 | libqt6widgets6
+  - libqt6gui6t64 | libqt6gui6
+  - libqt6core6t64 | libqt6core6
+  # Deliberate transitive pin for the Qt platform plugins; the binaries do not
+  # link Qt6::DBus directly.
+  - libqt6dbus6t64 | libqt6dbus6
+  - libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10)
+  - libssl3t64 | libssl3
+  - libxcb-cursor0t64 | libxcb-cursor0
+  - curl
+
+# nfpm writes the RPM header directly, so rpmbuild never runs its automatic
+# dependency generator. Depend on SONAMEs instead of distro package names: they
+# resolve on any RPM distribution. The versioned libtorrent entry is the
+# exception: it pins the floor the build requires and names Fedora's
+# rb_libtorrent package, the only RPM target validated by CI. Other RPM
+# distributions may need their own package name for that floor.
+overrides:
+  rpm:
+    depends:
+      - glibc >= 2.39
+      - libstdc++ >= 13
+      - libQt6Widgets.so.6()(64bit)
+      - libQt6Gui.so.6()(64bit)
+      - libQt6Core.so.6()(64bit)
+      # Deliberate transitive pin for the Qt platform plugins; the binaries do
+      # not link Qt6::DBus directly.
+      - libQt6DBus.so.6()(64bit)
+      - libtorrent-rasterbar.so.2.0()(64bit)
+      - rb_libtorrent >= 2.0.10
+      - libssl.so.3()(64bit)
+      - libcrypto.so.3()(64bit)
+      - libxcb-cursor.so.0()(64bit)
+      - curl
+
+contents:
+  - src: '@BUILD_DIR@/torrent_builder'
+    dst: /usr/bin/torrent_builder
+    file_info:
+      mode: 0755
+  - src: '@BUILD_DIR@/torrent_builder_gui'
+    dst: /usr/bin/torrent_builder_gui
+    file_info:
+      mode: 0755
+  - src: ./packaging/desktop/torrent-builder.desktop
+    dst: /usr/share/applications/torrent-builder.desktop
+    file_info:
+      mode: 0644
+  - src: ./packaging/icons/torrent-builder.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/torrent-builder.svg
+    file_info:
+      mode: 0644
+  - src: ./packaging/icons/torrent-builder-256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/torrent-builder.png
+    file_info:
+      mode: 0644
+  - src: ./README.md
+    dst: /usr/share/doc/torrent-builder/README.md
+    file_info:
+      mode: 0644
+  - src: ./LICENSE
+    dst: /usr/share/doc/torrent-builder/copyright
+    file_info:
+      mode: 0644

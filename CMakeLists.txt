@@ -248,6 +248,17 @@ if(TARGET torrent_builder_gui AND UNIX AND NOT APPLE)
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 30
     )
+    add_test(NAME gui_version
+        COMMAND ${CMAKE_COMMAND}
+            "-DTEST_GUI_BIN=$<TARGET_FILE:torrent_builder_gui>"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_gui_version.cmake)
+    set_tests_properties(gui_version PROPERTIES TIMEOUT 30)
+    add_test(NAME gui_version_after_smoke_arg
+        COMMAND ${CMAKE_COMMAND}
+            "-DTEST_GUI_BIN=$<TARGET_FILE:torrent_builder_gui>"
+            "-DTEST_GUI_ARGS=--smoke-test;--version"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_gui_version.cmake)
+    set_tests_properties(gui_version_after_smoke_arg PROPERTIES TIMEOUT 30)
 endif()
 
 file(GLOB TEST_SOURCES tests/*.cpp)
@@ -319,6 +330,25 @@ add_test(NAME cmake_version_prerelease
 add_test(NAME cmake_version_fallback
     COMMAND ${CMAKE_COMMAND}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_version_fallback.cmake)
+
+# Argument validation for the packaging scripts (shared parser in
+# packaging/common.sh). The argument cases exit before building; the render
+# case drives the packager with stub strip/nfpm binaries.
+find_program(TB_TEST_BASH bash)
+if(TB_TEST_BASH)
+    add_test(NAME packaging_args
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_BASH=${TB_TEST_BASH}
+            -DTEST_PACKAGING_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/package.sh
+            -DTEST_VERIFY_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/verify.sh
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_args.cmake)
+
+    add_test(NAME packaging_verify
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_BASH=${TB_TEST_BASH}
+            -DTEST_VERIFY_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/verify.sh
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_verify.cmake)
+endif()
 
 # The forwarding case needs an OpenSSL prefix that FindOpenSSL accepts on every
 # platform; OPENSSL_ROOT_DIR is often empty when the system installation was
