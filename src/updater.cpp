@@ -24,8 +24,11 @@
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <mach-o/dyld.h>
+#include <cerrno>
+#include <stdio.h>
 #else
 #include <unistd.h>
 #include <sys/stat.h>
@@ -42,6 +45,367 @@ Updater::BinaryValidator g_binary_validator;
 std::string g_current_version_override;
 std::optional<std::string> g_curl_path_cache;
 std::optional<std::string> g_state_path_override;
+
+#ifdef __APPLE__
+// Atomically exchange two directory paths. The live library directory never
+// disappears, so a crash cannot leave the installed CLI without its dylibs.
+bool swap_macos_library_dirs(const fs::path &first, const fs::path &second, std::error_code &ec)
+{
+    // renamex_np exchanges any two paths, including a file and a directory.
+    // Refuse non-directories so a stray regular file at either path cannot be
+    // swapped into the live library directory (or the real libraries out).
+    if (!fs::is_directory(fs::symlink_status(first, ec)))
+    {
+        if (!ec)
+            ec = std::make_error_code(std::errc::not_a_directory);
+        log_message("macOS library swap operand is not a directory: " + first.string(), LogLevel::ERR);
+        return false;
+    }
+    if (!fs::is_directory(fs::symlink_status(second, ec)))
+    {
+        if (!ec)
+            ec = std::make_error_code(std::errc::not_a_directory);
+        log_message("macOS library swap operand is not a directory: " + second.string(), LogLevel::ERR);
+        return false;
+    }
+    if (::renamex_np(first.c_str(), second.c_str(), RENAME_SWAP) == 0)
+    {
+        ec.clear();
+        return true;
+    }
+    ec = std::error_code(errno, std::generic_category());
+    return false;
+}
+
+// Presence/type checks that do not follow symlinks: fs::exists follows them,
+// so a dangling symlink looks absent and a symlink to a directory looks like
+// a directory. Library paths next to the binary must be real directories
+// before any rename moves them into the live path.
+bool path_present(const fs::path &path)
+{
+    std::error_code ec;
+    return fs::symlink_status(path, ec).type() != fs::file_type::not_found;
+}
+
+bool is_real_directory(const fs::path &path)
+{
+    std::error_code ec;
+    return fs::is_directory(fs::symlink_status(path, ec));
+}
+
+// Crash-phase marker carried inside a library directory. The file travels
+// atomically with the directory exchange that plants it, so the marker
+// always describes the set it sits in: "R" marks a rollback swap in
+// progress, "U<sha256><s|m>" an update swap (hash of the binary current at
+// staging, s/m for swap/move branch), "C<sha256>" a committed pairing.
+// Publishing writes a sibling temp file and renames it over the marker, so
+// a crash mid-write leaves either the old or the new content, never a
+// torn one. Returns false with ec set when the marker could not publish.
+bool publish_phase_marker(const fs::path &libs_dir, const std::string &content, std::error_code &ec)
+{
+    const fs::path temp = libs_dir / ".tb-swap-phase.tmp";
+    const fs::path marker = libs_dir / ".tb-swap-phase";
+    // O_EXCL|O_NOFOLLOW: a planted symlink at the temp path (locally or via
+    // a zip entry) must never be followed and truncated. A stale temp from
+    // a crashed publish is unlinked (the link itself, never its target)
+    // and creation retried once.
+    int fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    if (fd < 0 && errno == EEXIST)
+    {
+        fs::remove(temp, ec);
+        ec.clear();
+        fd = ::open(temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+    }
+    if (fd < 0)
+    {
+        ec = std::error_code(errno != 0 ? errno : static_cast<int>(std::errc::io_error),
+                             std::generic_category());
+        return false;
+    }
+    bool written = true;
+    for (size_t offset = 0; offset < content.size();)
+    {
+        const ssize_t n = ::write(fd, content.data() + offset, content.size() - offset);
+        if (n <= 0)
+        {
+            written = false;
+            break;
+        }
+        offset += static_cast<size_t>(n);
+    }
+    if (::close(fd) != 0)
+        written = false;
+    if (!written)
+    {
+        fs::remove(temp, ec);
+        ec = std::make_error_code(std::errc::io_error);
+        return false;
+    }
+    fs::rename(temp, marker, ec);
+    if (ec)
+    {
+        std::error_code cleanup_ec;
+        fs::remove(temp, cleanup_ec);
+        return false;
+    }
+    return true;
+}
+
+// Reads the marker in a real library directory. Returns std::nullopt when
+// no marker is present; an empty string when a marker path exists but is
+// not a readable regular file (callers treat that as unrecognized).
+std::optional<std::string> read_phase_marker(const fs::path &libs_dir)
+{
+    if (!is_real_directory(libs_dir))
+        return std::nullopt;
+    const int dir_fd = ::open(libs_dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dir_fd < 0)
+        return std::string{};
+    // openat relative to the checked directory with O_NOFOLLOW, then fstat
+    // the opened fd: no check-then-open window for a swapped-in symlink,
+    // and the read is capped (valid markers are at most 66 bytes).
+    const int fd = ::openat(dir_fd, ".tb-swap-phase", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+    {
+        const int open_errno = errno;
+        ::close(dir_fd);
+        if (open_errno == ENOENT)
+            return std::nullopt;
+        return std::string{};
+    }
+    struct stat st {};
+    std::string content;
+    bool readable = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+    if (readable)
+    {
+        char buf[129];
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0 || n == static_cast<ssize_t>(sizeof(buf)))
+            readable = false;
+        else
+            content.assign(buf, static_cast<size_t>(n));
+    }
+    ::close(fd);
+    ::close(dir_fd);
+    if (!readable)
+        return std::string{};
+    while (!content.empty() &&
+           (content.back() == '\n' || content.back() == '\r' || content.back() == ' '))
+        content.pop_back();
+    return content;
+}
+
+std::string compute_sha256(const std::string &filepath);
+
+// Moves the stale backup out of the rollback-trusted .old slot into the
+// aside slot (parent-write rename, so even a read-only tree moves), then
+// discards it. The aside slot is never read by rollback or heal and has
+// no fatal-clear lifecycle, unlike the stage slot. Returns true when the
+// backup slot is absent afterwards.
+bool vacate_macos_backup_aside(const fs::path &backup, const fs::path &aside)
+{
+    std::error_code clear_ec;
+    fs::remove_all(aside, clear_ec);
+    if (clear_ec)
+    {
+        log_message("Failed to clear the stale aside macOS CLI libraries at " +
+                        aside.string() + ": " + clear_ec.message(),
+                    LogLevel::ERR);
+    }
+    if (!path_present(backup))
+        return true;
+    std::error_code rename_ec;
+    fs::rename(backup, aside, rename_ec);
+    if (!rename_ec)
+    {
+        std::error_code discard_ec;
+        fs::remove_all(aside, discard_ec);
+        if (discard_ec)
+        {
+            log_message("Failed to remove the stale aside macOS CLI libraries at " +
+                            aside.string() + ": " + discard_ec.message(),
+                        LogLevel::ERR);
+        }
+        return true;
+    }
+    log_message("Failed to move the stale macOS CLI library backup aside to " +
+                    aside.string() + ": " + rename_ec.message(),
+                LogLevel::ERR);
+    std::error_code remove_ec;
+    fs::remove_all(backup, remove_ec);
+    if (remove_ec)
+    {
+        log_message("Failed to remove the stale macOS CLI library backup at " +
+                        backup.string() + ": " + remove_ec.message(),
+                    LogLevel::ERR);
+        return false;
+    }
+    return true;
+}
+
+// Entry reconciliation for a crashed previous attempt, shared by both
+// update entries and by rollback's U/L handling: a marker in the live
+// directory means the swap it describes already happened; the binary
+// hash in a U/L marker discriminates whether the binary replacement also
+// happened. Failures throw with the marker kept, so a retry reconciles
+// again instead of toggling blindly. Callers that own a temp extraction
+// directory clean it up around this call.
+void reconcile_macos_phase_marker(const fs::path &target, const fs::path &backup, const fs::path &stage,
+                                  const fs::path &aside, const std::string &current_binary,
+                                  const std::string &old_binary)
+{
+    if (!is_real_directory(target))
+        return;
+    const auto marker = read_phase_marker(target);
+    if (!marker)
+        return;
+    const fs::path marker_path = target / ".tb-swap-phase";
+    auto fail = [](const std::string &message) {
+        throw std::runtime_error(message);
+    };
+    auto remove_marker_err_only = [](const fs::path &libs_dir) {
+        std::error_code ec;
+        fs::remove(libs_dir / ".tb-swap-phase", ec);
+        if (ec)
+        {
+            log_message("Failed to remove the macOS CLI library phase marker at " +
+                            (libs_dir / ".tb-swap-phase").string() + ": " + ec.message(),
+                        LogLevel::ERR);
+        }
+    };
+    const std::string &content = *marker;
+    if (!content.empty() && content[0] == 'C')
+    {
+        remove_marker_err_only(target);
+        return;
+    }
+    std::error_code old_ec;
+    const auto old_status = fs::status(old_binary, old_ec);
+    if (old_ec && old_ec != std::errc::no_such_file_or_directory)
+        fail("Failed to reconcile an interrupted macOS update: " + old_ec.message());
+    const bool old_present = !old_ec && old_status.type() != fs::file_type::not_found;
+    if (content == "R")
+    {
+        if (!old_present)
+        {
+            remove_marker_err_only(target);
+            return;
+        }
+        if (path_present(backup))
+        {
+            std::error_code ec;
+            const auto backup_status = fs::symlink_status(backup, ec);
+            if (!fs::is_directory(backup_status))
+            {
+                if (!ec)
+                    ec = std::make_error_code(std::errc::not_a_directory);
+                fail("Failed to restore macOS CLI libraries after an interrupted update: " + ec.message());
+            }
+            std::error_code swap_ec;
+            if (!swap_macos_library_dirs(target, backup, swap_ec))
+                fail("Failed to restore macOS CLI libraries after an interrupted update: " + swap_ec.message());
+        }
+        else
+        {
+            std::error_code ec;
+            fs::rename(target, backup, ec);
+            if (ec)
+                fail("Failed to restore macOS CLI libraries after an interrupted update: " + ec.message());
+        }
+        remove_marker_err_only(backup);
+        return;
+    }
+    if (!content.empty() && (content[0] == 'U' || content[0] == 'L'))
+    {
+        const bool is_update = content[0] == 'U';
+        const bool coded = is_update ? (content.size() == 66 && (content[65] == 's' || content[65] == 'm'))
+                                     : (content.size() == 65);
+        const std::string hash = coded ? content.substr(1, 64) : std::string{};
+        const char branch = is_update && coded ? content[65] : 'm';
+        const std::string current_hash = compute_sha256(current_binary);
+        if (coded && !current_hash.empty() && hash == current_hash)
+        {
+            // Pre-binary crash: undo the library swap/move-back. A libless
+            // marker holds no swapped state, so only the marker is removed.
+            if (is_update && branch == 's')
+            {
+                if (!is_real_directory(stage))
+                    fail("Failed to reconcile an interrupted macOS update: staged libraries are missing");
+                std::error_code swap_ec;
+                if (!swap_macos_library_dirs(stage, target, swap_ec))
+                    fail("Failed to reconcile an interrupted macOS update: " + swap_ec.message());
+                remove_marker_err_only(stage);
+            }
+            else if (is_update)
+            {
+                std::error_code ec;
+                fs::rename(target, stage, ec);
+                if (ec)
+                    fail("Failed to reconcile an interrupted macOS update: " + ec.message());
+                remove_marker_err_only(stage);
+            }
+            else
+            {
+                remove_marker_err_only(target);
+            }
+            return;
+        }
+        const std::string old_hash = old_present ? compute_sha256(old_binary) : std::string{};
+        if (coded && !old_hash.empty() && hash == old_hash)
+        {
+            // Post-binary crash. A C marker in the backup means the commit
+            // exchange already landed the paired set there; only the live
+            // marker is stale.
+            if (is_real_directory(backup))
+            {
+                if (const auto backup_marker = read_phase_marker(backup);
+                    backup_marker && *backup_marker == "C" + old_hash)
+                {
+                    std::error_code ec;
+                    if (!publish_phase_marker(target, "C" + old_hash, ec))
+                        fail("Failed to reconcile an interrupted macOS update: " + ec.message());
+                    return;
+                }
+            }
+            if (is_update && branch == 's' && !path_present(stage) && is_real_directory(backup))
+            {
+                // The commit exchange already landed the paired set in
+                // .old (its stage C-plant may have failed ERR-only); treat
+                // the state as committed instead of wedging on the stage.
+                std::error_code ec;
+                if (!publish_phase_marker(target, "C" + old_hash, ec))
+                    fail("Failed to reconcile an interrupted macOS update: " + ec.message());
+                return;
+            }
+            if (is_update && branch == 's' && !is_real_directory(stage))
+                fail("Failed to reconcile an interrupted macOS update: staged libraries are missing or not a directory");
+            if (!vacate_macos_backup_aside(backup, aside))
+                fail("Failed to reconcile an interrupted macOS update: stale library backup could not be vacated");
+            if (is_update && branch == 's' && path_present(stage))
+            {
+                std::error_code ec;
+                fs::rename(stage, backup, ec);
+                if (ec)
+                    fail("Failed to reconcile an interrupted macOS update: " + ec.message());
+            }
+            else if (is_update)
+            {
+                std::error_code ec;
+                fs::create_directories(backup, ec);
+                if (ec && !is_real_directory(backup))
+                    fail("Failed to reconcile an interrupted macOS update: " + ec.message());
+            }
+            std::error_code ec;
+            fs::remove(marker_path, ec);
+            if (ec)
+                fail("Failed to reconcile an interrupted macOS update: " + ec.message());
+            return;
+        }
+        fail("Failed to reconcile an interrupted macOS update: phase marker does not match the current or previous binary");
+    }
+    fail("Failed to reconcile an interrupted macOS update: unrecognized phase marker");
+}
+#endif
 
 std::string escape_batch_path(const std::string &path)
 {
@@ -150,6 +514,16 @@ std::string compute_sha256(const std::string &filepath)
     }
     return hash;
 }
+
+} // anonymous namespace
+
+std::string macos_update_phase_marker(const std::string &current_binary_path, bool swap_branch)
+{
+    return "U" + compute_sha256(current_binary_path) + (swap_branch ? "s" : "m");
+}
+
+namespace
+{
 
 nlohmann::json fetch_release_json(const std::vector<std::string> &extra_args = {})
 {
@@ -933,7 +1307,12 @@ bool Updater::extract_macos_zip(const std::string &zip_path, const std::string &
     }
 
     fs::path extracted = fs::path(dest_dir) / "torrent_builder";
-    if (!fs::exists(extracted))
+    // The entry must be a regular file: a directory, FIFO, or symlink entry
+    // would otherwise be renamed into place as the executable. symlink_status
+    // does not follow links, so a self-referential entry cannot throw here.
+    std::error_code status_ec;
+    const auto extracted_status = fs::symlink_status(extracted, status_ec);
+    if (status_ec || !fs::is_regular_file(extracted_status))
     {
         return false;
     }
@@ -947,34 +1326,77 @@ UpdateResult Updater::perform_update(const std::string &new_binary_path, const s
     std::string old_path = get_old_binary_path(current_binary_path);
     std::string new_path = new_binary_path;
 
+#ifdef __APPLE__
+    fs::path macos_libs_target;
+    fs::path macos_libs_backup;
+    fs::path macos_libs_stage;
+    fs::path macos_libs_trash;
+    fs::path macos_libs_aside;
+    bool macos_libs_swapped = false;
+#endif
+
     if (!fs::exists(new_path))
     {
         throw std::runtime_error("New binary not found: " + new_path);
     }
 
-    try
-    {
-        fs::remove(old_path);
-    }
-    catch (const fs::filesystem_error &)
-    {
-    }
-
+    // old_path is removed just before the binary-backup rename below, not
+    // here: a malformed update must fail validation with the previous
+    // rollback binary still intact.
+    auto rollback_macos_libs = [&]() -> std::string {
 #ifdef __APPLE__
-    if (new_path.size() >= 4 && new_path.compare(new_path.size() - 4, 4, ".zip") == 0)
-    {
-        fs::path temp_dir = fs::path(current_binary_path).parent_path() / ".torrent_builder_update";
-        fs::create_directories(temp_dir);
-
-        if (!extract_macos_zip(new_path, temp_dir.string()))
+        if (!macos_libs_swapped)
+            return {};
+        std::error_code ec;
+        std::string restore_error;
+        if (path_present(macos_libs_stage))
         {
-            fs::remove_all(temp_dir);
-            throw std::runtime_error("Failed to extract macOS zip archive");
+            std::error_code swap_ec;
+            if (!swap_macos_library_dirs(macos_libs_stage, macos_libs_target, swap_ec))
+            {
+                restore_error = swap_ec.message();
+                log_message("Failed to restore macOS CLI libraries from " + macos_libs_stage.string() +
+                                ": " + restore_error,
+                            LogLevel::ERR);
+            }
+            else
+            {
+                std::error_code remove_ec;
+                fs::remove_all(macos_libs_stage, remove_ec);
+                if (remove_ec)
+                {
+                    restore_error = remove_ec.message();
+                    log_message("Failed to remove the new macOS CLI libraries at " + macos_libs_stage.string() +
+                                    ": " + restore_error,
+                                LogLevel::ERR);
+                }
+            }
         }
-
-        new_path = (temp_dir / "torrent_builder").string();
-    }
+        else
+        {
+            fs::remove_all(macos_libs_target, ec);
+            if (ec)
+            {
+                restore_error = ec.message();
+                log_message("Failed to remove the new macOS CLI libraries at " + macos_libs_target.string() +
+                                ": " + restore_error,
+                            LogLevel::ERR);
+            }
+        }
+        macos_libs_swapped = false;
+        return restore_error;
+#else
+        return {};
 #endif
+    };
+
+    auto append_lib_restore_error = [](std::string message, const std::string &error) {
+        if (!error.empty())
+        {
+            message += " (the previous macOS libraries could not be restored: " + error + ")";
+        }
+        return message;
+    };
 
     auto cleanup_macos_temp = [&]() {
 #ifdef __APPLE__
@@ -984,19 +1406,344 @@ UpdateResult Updater::perform_update(const std::string &new_binary_path, const s
             if (fs::exists(td))
                 fs::remove_all(td);
         }
-        catch (const fs::filesystem_error &)
+        catch (const fs::filesystem_error &e)
         {
+            log_message("Failed to remove the macOS update directory: " + std::string(e.what()), LogLevel::WARNING);
         }
 #endif
     };
 
+    // Moves the stale backup out of the rollback-trusted .old slot; see
+    // vacate_macos_backup_aside. ERR-only: callers run after the binary
+    // replacement already succeeded.
+    auto vacate_backup_aside = [&]() -> bool {
+#ifdef __APPLE__
+        return vacate_macos_backup_aside(macos_libs_backup, macos_libs_aside);
+#else
+        return true;
+#endif
+    };
+
+    // Records the committed pairing in the live directory after the
+    // post-binary commit establishes it. ERR-only: the update has already
+    // succeeded, and an unrecorded marker is reconciled on entry instead.
+    auto publish_committed_phase = [&]() {
+#ifdef __APPLE__
+        std::error_code ec;
+        if (!publish_phase_marker(macos_libs_target, "C" + compute_sha256(old_path), ec))
+        {
+            log_message("Failed to record the committed macOS CLI library phase at " +
+                            (macos_libs_target / ".tb-swap-phase").string() + ": " + ec.message(),
+                        LogLevel::ERR);
+        }
+#endif
+    };
+
+    // Plants the committed phase in the staged set before the commit
+    // exchange, so a crash between the exchange and the live C publish is
+    // recognized on entry by the C marker already sitting in .old.
+    // ERR-only: the update has already succeeded.
+    auto publish_stage_committed_phase = [&]() -> bool {
+#ifdef __APPLE__
+        std::error_code ec;
+        if (!publish_phase_marker(macos_libs_stage, "C" + compute_sha256(old_path), ec))
+        {
+            log_message("Failed to record the committed macOS CLI library phase at " +
+                            (macos_libs_stage / ".tb-swap-phase").string() + ": " + ec.message(),
+                        LogLevel::ERR);
+            return false;
+        }
+        return true;
+#else
+        return true;
+#endif
+    };
+
+    // Entry reconciliation for a crashed previous attempt, called before
+    // heal and before any stage clear in both update branches. Failures
+    // clean the extraction temp and throw with the marker kept, so a
+    // retry reconciles again instead of toggling blindly.
+    auto reconcile_phase_marker = [&]() {
+#ifdef __APPLE__
+        try
+        {
+            reconcile_macos_phase_marker(macos_libs_target, macos_libs_backup, macos_libs_stage,
+                                         macos_libs_aside, current_binary_path, old_path);
+        }
+        catch (...)
+        {
+            cleanup_macos_temp();
+            throw;
+        }
+#endif
+    };
+
+#ifdef __APPLE__
+    if (new_path.size() >= 4 && new_path.compare(new_path.size() - 4, 4, ".zip") == 0)
+    {
+        fs::path temp_dir = fs::path(current_binary_path).parent_path() / ".torrent_builder_update";
+        // A previous update may have been interrupted before its cleanup; an
+        // empty extraction directory is required so stale dylibs can never be
+        // mistaken for the ones bundled in this archive.
+        std::error_code clear_ec;
+        fs::remove_all(temp_dir, clear_ec);
+        if (clear_ec)
+        {
+            cleanup_macos_temp();
+            throw std::runtime_error("Failed to clear macOS update directory: " + clear_ec.message());
+        }
+        std::error_code create_ec;
+        fs::create_directories(temp_dir, create_ec);
+        if (create_ec)
+        {
+            cleanup_macos_temp();
+            throw std::runtime_error("Failed to create macOS update directory: " + create_ec.message());
+        }
+
+        if (!extract_macos_zip(new_path, temp_dir.string()))
+        {
+            cleanup_macos_temp();
+            throw std::runtime_error("Failed to extract macOS zip archive: " + new_path);
+        }
+
+        fs::path install_dir = fs::path(current_binary_path).parent_path();
+        macos_libs_target = install_dir / ".torrent_builder";
+        macos_libs_backup = install_dir / ".torrent_builder.old";
+        macos_libs_stage = install_dir / ".torrent_builder.stage";
+        macos_libs_trash = install_dir / ".torrent_builder.trash";
+        macos_libs_aside = install_dir / ".torrent_builder.aside";
+        // A crashed previous attempt may have swapped the libraries without
+        // finishing; reconcile that marker before heal or staging touches
+        // live, backup, or stage.
+        reconcile_phase_marker();
+        // An interrupted previous update may have moved the working libs to the
+        // backup without installing the new set. Put them back before any
+        // update replaces the backup, even if this zip has no bundled libs.
+        if (!is_real_directory(macos_libs_target) && path_present(macos_libs_backup))
+        {
+            std::error_code heal_ec;
+            const auto backup_status = fs::symlink_status(macos_libs_backup, heal_ec);
+            if (!fs::is_directory(backup_status))
+            {
+                if (!heal_ec)
+                    heal_ec = std::make_error_code(std::errc::not_a_directory);
+                log_message("macOS CLI library backup is not a directory: " + macos_libs_backup.string(),
+                            LogLevel::ERR);
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to restore macOS CLI libraries after an interrupted update: " +
+                                         heal_ec.message());
+            }
+            fs::rename(macos_libs_backup, macos_libs_target, heal_ec);
+            if (heal_ec)
+            {
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to restore macOS CLI libraries after an interrupted update: " +
+                                         heal_ec.message());
+            }
+            log_message("Restored macOS CLI libraries after an interrupted update", LogLevel::WARNING);
+        }
+
+        // The self-update zip may carry its dylibs under .torrent_builder/lib;
+        // install that folder next to the binary before replacing it. Older
+        // zips do not have it and keep using the system or Homebrew libraries.
+        // No @executable_path rpath is configured for the bundled set yet.
+        // The swap
+        // holds the displaced set in the staging slot, committed to
+        // .torrent_builder.old only after the binary succeeds, keeping it as
+        // a backup for a later update --rollback; the next update replaces it.
+        fs::path bundled_libs = temp_dir / ".torrent_builder";
+        if (path_present(bundled_libs))
+        {
+            std::error_code ec;
+            // A malformed bundle (a regular file, or a lib folder without any
+            // regular-file dylib) must fail the update before staging replaces
+            // the live libraries or their backup; installing it would brick
+            // the CLI.
+            const auto bundled_status = fs::symlink_status(bundled_libs, ec);
+            if (ec)
+            {
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to inspect the bundled macOS CLI libraries: " + ec.message());
+            }
+            if (!fs::is_directory(bundled_status))
+            {
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to stage the macOS CLI libraries: "
+                                         "bundled .torrent_builder is not a directory");
+            }
+            const fs::path bundled_lib_dir = bundled_libs / "lib";
+            bool has_dylib = false;
+            const auto lib_status = fs::symlink_status(bundled_lib_dir, ec);
+            if (!ec && !fs::is_directory(lib_status))
+            {
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to stage the macOS CLI libraries: "
+                                         "bundled .torrent_builder/lib is not a directory");
+            }
+            if (!ec)
+            {
+                // Manual increment: the throwing range-for increment would
+                // bypass cleanup and the inspect-error mapping below.
+                fs::directory_iterator it(bundled_lib_dir, ec);
+                for (; !ec && it != fs::directory_iterator(); it.increment(ec))
+                {
+                    std::error_code entry_ec;
+                    const auto entry_status = it->symlink_status(entry_ec);
+                    if (entry_ec)
+                    {
+                        ec = entry_ec;
+                        break;
+                    }
+                    if (fs::is_regular_file(entry_status) &&
+                        it->path().extension() == ".dylib")
+                    {
+                        has_dylib = true;
+                        break;
+                    }
+                }
+            }
+            if (ec && ec != std::errc::no_such_file_or_directory)
+            {
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to inspect the bundled macOS CLI libraries: " + ec.message());
+            }
+            if (!has_dylib)
+            {
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to stage the macOS CLI libraries: "
+                                         "bundled .torrent_builder/lib contains no .dylib");
+            }
+            // Clear a stale staging slot so staging the new set never collides.
+            // After the heal above, the paired backup is deliberately left
+            // untouched on the bundled path: pre-binary failures below leave
+            // it in place for binary.old. The displaced set is committed
+            // only after the binary replacement succeeds; a commit failure
+            // is ERR-logged
+            // and may leave the displaced libraries in the staging slot.
+            fs::remove_all(macos_libs_stage, ec);
+            if (ec)
+            {
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to clear the stale staged macOS CLI libraries: " + ec.message());
+            }
+            // Stage the new set at the staging path; the live directory stays in
+            // place until the atomic swap below.
+            fs::rename(bundled_libs, macos_libs_stage, ec);
+            if (ec)
+            {
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to stage the macOS CLI libraries: " + ec.message());
+            }
+            std::error_code target_ec;
+            const auto target_status = fs::status(macos_libs_target, target_ec);
+            if (target_ec && target_ec != std::errc::no_such_file_or_directory)
+            {
+                // status() fails with ELOOP on a symlink loop at the target;
+                // the throwing exists() would bypass the staged-libraries and
+                // temp cleanup below.
+                std::error_code cleanup_ec;
+                fs::remove_all(macos_libs_stage, cleanup_ec);
+                if (cleanup_ec)
+                {
+                    log_message("Failed to remove the staged macOS CLI libraries at " +
+                                    macos_libs_stage.string() + ": " + cleanup_ec.message(),
+                                LogLevel::ERR);
+                }
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to inspect the macOS CLI library directory: " +
+                                         target_ec.message());
+            }
+            {
+                // Plant the update phase marker in the staged set so it
+                // travels atomically into live with the swap or rename
+                // below; a crash after that point reconciles on entry.
+                std::error_code marker_ec;
+                const std::string phase =
+                    macos_update_phase_marker(current_binary_path, fs::exists(target_status));
+                if (phase.size() != 66)
+                    marker_ec = std::make_error_code(std::errc::io_error);
+                if (phase.size() != 66 || !publish_phase_marker(macos_libs_stage, phase, marker_ec))
+                {
+                    std::error_code cleanup_ec;
+                    fs::remove_all(macos_libs_stage, cleanup_ec);
+                    if (cleanup_ec)
+                    {
+                        log_message("Failed to remove the staged macOS CLI libraries at " +
+                                        macos_libs_stage.string() + ": " + cleanup_ec.message(),
+                                    LogLevel::ERR);
+                    }
+                    cleanup_macos_temp();
+                    throw std::runtime_error("Failed to stage the macOS CLI libraries: " + marker_ec.message());
+                }
+            }
+            if (fs::exists(target_status))
+            {
+                std::error_code swap_ec;
+                if (!swap_macos_library_dirs(macos_libs_stage, macos_libs_target, swap_ec))
+                {
+                    std::error_code cleanup_ec;
+                    fs::remove_all(macos_libs_stage, cleanup_ec);
+                    if (cleanup_ec)
+                    {
+                        log_message("Failed to remove the staged macOS CLI libraries at " +
+                                        macos_libs_stage.string() + ": " + cleanup_ec.message(),
+                                    LogLevel::ERR);
+                    }
+                    cleanup_macos_temp();
+                    throw std::runtime_error("Failed to swap macOS CLI libraries: " + swap_ec.message());
+                }
+                macos_libs_swapped = true;
+            }
+            else
+            {
+                std::error_code rename_ec;
+                fs::rename(macos_libs_stage, macos_libs_target, rename_ec);
+                if (rename_ec)
+                {
+                    std::error_code cleanup_ec;
+                    fs::remove_all(macos_libs_stage, cleanup_ec);
+                    if (cleanup_ec)
+                    {
+                        log_message("Failed to remove the staged macOS CLI libraries at " +
+                                        macos_libs_stage.string() + ": " + cleanup_ec.message(),
+                                    LogLevel::ERR);
+                    }
+                    cleanup_macos_temp();
+                    throw std::runtime_error("Failed to install macOS CLI libraries: " + rename_ec.message());
+                }
+                macos_libs_swapped = true;
+            }
+            log_message("Installed macOS CLI libraries in " + macos_libs_target.string(), LogLevel::INFO);
+        }
+        else
+        {
+            // Libless zip: a stale backup left by an older bundled install
+            // no longer pairs once binary.old is replaced below. After the
+            // heal above, a remaining backup is moved aside and discarded
+            // after the binary replacement succeeds (see the post-binary
+            // commit block; best-effort and ERR-only there).
+        }
+
+        new_path = (temp_dir / "torrent_builder").string();
+    }
+#endif
+
     if (!make_executable(new_path))
     {
+        const std::string lib_error = rollback_macos_libs();
         cleanup_macos_temp();
-        throw std::runtime_error("Failed to set executable permissions on new binary");
+        throw std::runtime_error(
+            append_lib_restore_error("Failed to set executable permissions on new binary", lib_error));
     }
 
 #ifdef _WIN32
+    try
+    {
+        fs::remove(old_path);
+    }
+    catch (const fs::filesystem_error &)
+    {
+    }
     try
     {
         fs::rename(current_binary_path, old_path);
@@ -1057,14 +1804,87 @@ UpdateResult Updater::perform_update(const std::string &new_binary_path, const s
         return UpdateResult::PendingRestart;
     }
 #else
+#ifdef __APPLE__
+    if (!macos_libs_swapped)
+    {
+        // Mirror the libless zip path: restore libraries left in the backup
+        // by an interrupted update, then leave any remaining stale backup
+        // for the post-binary commit, which moves it aside only after
+        // binary.old is replaced.
+        fs::path plain_libs_target = fs::path(current_binary_path).parent_path() / ".torrent_builder";
+        fs::path plain_libs_backup = fs::path(current_binary_path).parent_path() / ".torrent_builder.old";
+        macos_libs_target = plain_libs_target;
+        macos_libs_backup = plain_libs_backup;
+        macos_libs_trash = fs::path(current_binary_path).parent_path() / ".torrent_builder.trash";
+        macos_libs_stage = fs::path(current_binary_path).parent_path() / ".torrent_builder.stage";
+        macos_libs_aside = fs::path(current_binary_path).parent_path() / ".torrent_builder.aside";
+        reconcile_phase_marker();
+        if (!is_real_directory(plain_libs_target) && path_present(plain_libs_backup))
+        {
+            std::error_code heal_ec;
+            const auto backup_status = fs::symlink_status(plain_libs_backup, heal_ec);
+            if (!fs::is_directory(backup_status))
+            {
+                if (!heal_ec)
+                    heal_ec = std::make_error_code(std::errc::not_a_directory);
+                log_message("macOS CLI library backup is not a directory: " + plain_libs_backup.string(),
+                            LogLevel::ERR);
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to restore macOS CLI libraries after an interrupted update: " +
+                                         heal_ec.message());
+            }
+            fs::rename(plain_libs_backup, plain_libs_target, heal_ec);
+            if (heal_ec)
+            {
+                cleanup_macos_temp();
+                throw std::runtime_error("Failed to restore macOS CLI libraries after an interrupted update: " +
+                                         heal_ec.message());
+            }
+            log_message("Restored macOS CLI libraries after an interrupted update", LogLevel::WARNING);
+        }
+        // A stale backup remaining after the heal no longer pairs once
+        // binary.old is replaced below; it is moved aside and discarded
+        // after the binary replacement succeeds (see the post-binary
+        // commit block; best-effort and ERR-only there).
+    }
+#endif
+#ifdef __APPLE__
+    if (!macos_libs_swapped && is_real_directory(macos_libs_target))
+    {
+        // Libless/plain updates never swap the libraries, so a crash
+        // between the binary replacement and the post-binary commit would
+        // leave the stale backup silently rollback-trusted. Plant the
+        // libless phase marker in live before touching the binary;
+        // entry reconcile (from either update or rollback) vacates the
+        // stale backup and keeps the live set untouched.
+        const std::string phase = "L" + compute_sha256(current_binary_path);
+        std::error_code marker_ec;
+        if (phase.size() != 65)
+            marker_ec = std::make_error_code(std::errc::io_error);
+        if (phase.size() != 65 || !publish_phase_marker(macos_libs_target, phase, marker_ec))
+        {
+            cleanup_macos_temp();
+            throw std::runtime_error("Failed to stage the macOS CLI libraries: " + marker_ec.message());
+        }
+    }
+#endif
+    try
+    {
+        fs::remove(old_path);
+    }
+    catch (const fs::filesystem_error &)
+    {
+    }
     try
     {
         fs::rename(current_binary_path, old_path);
     }
     catch (const fs::filesystem_error &e)
     {
+        const std::string lib_error = rollback_macos_libs();
         cleanup_macos_temp();
-        throw std::runtime_error("Failed to backup current binary: " + std::string(e.what()));
+        throw std::runtime_error(
+            append_lib_restore_error("Failed to backup current binary: " + std::string(e.what()), lib_error));
     }
 
     try
@@ -1093,19 +1913,241 @@ UpdateResult Updater::perform_update(const std::string &new_binary_path, const s
     }
     catch (const fs::filesystem_error &e)
     {
-        cleanup_macos_temp();
         try
         {
             fs::rename(old_path, current_binary_path);
         }
         catch (const fs::filesystem_error &)
         {
-            throw std::runtime_error(
+            const std::string lib_error = rollback_macos_libs();
+            cleanup_macos_temp();
+            throw std::runtime_error(append_lib_restore_error(
                 "Failed to replace binary and rollback also failed. "
                 "The binary may be in an inconsistent state. "
-                "Original error: " + std::string(e.what()));
+                "Original error: " + std::string(e.what()),
+                lib_error));
         }
-        throw std::runtime_error("Failed to replace binary (rolled back): " + std::string(e.what()));
+        const std::string lib_error = rollback_macos_libs();
+        cleanup_macos_temp();
+        throw std::runtime_error(
+            append_lib_restore_error("Failed to replace binary (rolled back): " + std::string(e.what()), lib_error));
+    }
+#endif
+
+#ifdef __APPLE__
+    {
+        std::error_code aside_clear_ec;
+        fs::remove_all(macos_libs_aside, aside_clear_ec);
+        if (aside_clear_ec)
+        {
+            log_message("Failed to clear the stale aside macOS CLI libraries at " +
+                            macos_libs_aside.string() + ": " + aside_clear_ec.message(),
+                        LogLevel::ERR);
+        }
+    }
+    if (macos_libs_swapped)
+    {
+        // Binary replacement succeeded, so binary.old now pairs with the
+        // displaced previous libraries. Commit them from the staging slot:
+        // swap exchanges them with the stale backup orphaned by the binary
+        // swap, then the orphan is discarded from the slot. The remove-first
+        // fallback covers an absent or non-directory backup, which the swap
+        // helper refuses. Commit failures never fail the update: the new
+        // binary and live libraries are already in place, and a leftover
+        // staging slot is inert until a later bundled staging attempt reaches the stage-clear.
+        // Residual stale-backup risk per failure branch: a swap failure needs
+        // renamex_np to fail on pre-verified same-parent real directories
+        // after the binary renames proved the parent writable; on failure
+        // the stale backup is vacated aside and the commit retried by
+        // rename. A fallback remove failure leaves a non-directory backup
+        // that rollback rejects before touching the libraries, likewise
+        // vacated aside here. Fallback-rename and marker failures leave
+        // the backup absent, which rollback skips; a discard failure
+        // keeps the correct backup in .old with only the stage orphaned.
+        // Rollback and heal never read the aside slot.
+        if (path_present(macos_libs_stage))
+        {
+            if (is_real_directory(macos_libs_backup))
+            {
+                // Gate the exchange on the stage C-plant: without it a
+                // crash after the swap would leave the correct backup
+                // markerless in .old and reconcile would vacate it for
+                // the stale orphan. Plant failure falls back to
+                // vacate-aside plus rename, like a swap failure.
+                const bool planted = publish_stage_committed_phase();
+                std::error_code swap_ec;
+                const bool swapped = planted && swap_macos_library_dirs(macos_libs_stage, macos_libs_backup, swap_ec);
+                if (swapped)
+                {
+                    publish_committed_phase();
+                    std::error_code remove_ec;
+                    fs::remove_all(macos_libs_stage, remove_ec);
+                    if (remove_ec)
+                    {
+                        log_message("Failed to remove the stale macOS CLI library backup at " +
+                                        macos_libs_stage.string() + ": " + remove_ec.message(),
+                                    LogLevel::ERR);
+                    }
+                }
+                else
+                {
+                    if (planted)
+                    {
+                        log_message("Failed to commit the previous macOS CLI libraries to " +
+                                        macos_libs_backup.string() + ": " + swap_ec.message(),
+                                    LogLevel::ERR);
+                    }
+                    if (vacate_backup_aside() && path_present(macos_libs_stage))
+                    {
+                        publish_stage_committed_phase();
+                        std::error_code rename_ec;
+                        fs::rename(macos_libs_stage, macos_libs_backup, rename_ec);
+                        if (rename_ec)
+                        {
+                            log_message("Failed to commit the previous macOS CLI libraries to " +
+                                            macos_libs_backup.string() + ": " + rename_ec.message(),
+                                        LogLevel::ERR);
+                        }
+                        else
+                        {
+                            publish_committed_phase();
+                        }
+                    }
+                }
+            }
+            else
+            {
+                std::error_code clear_ec;
+                fs::remove_all(macos_libs_backup, clear_ec);
+                if (!clear_ec)
+                {
+                    publish_stage_committed_phase();
+                    std::error_code rename_ec;
+                    fs::rename(macos_libs_stage, macos_libs_backup, rename_ec);
+                    if (rename_ec)
+                    {
+                        log_message("Failed to commit the previous macOS CLI libraries to " +
+                                        macos_libs_backup.string() + ": " + rename_ec.message(),
+                                    LogLevel::ERR);
+                    }
+                    else
+                    {
+                        publish_committed_phase();
+                    }
+                }
+                else
+                {
+                    log_message("Failed to commit the previous macOS CLI libraries to " +
+                                    macos_libs_backup.string() + ": " + clear_ec.message(),
+                                LogLevel::ERR);
+                    if (vacate_backup_aside() && path_present(macos_libs_stage))
+                    {
+                        publish_stage_committed_phase();
+                        std::error_code rename_ec;
+                        fs::rename(macos_libs_stage, macos_libs_backup, rename_ec);
+                        if (rename_ec)
+                        {
+                            log_message("Failed to commit the previous macOS CLI libraries to " +
+                                            macos_libs_backup.string() + ": " + rename_ec.message(),
+                                        LogLevel::ERR);
+                        }
+                        else
+                        {
+                            publish_committed_phase();
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            // Fresh install displaced no libraries; clear any stale backup
+            // orphaned by the binary swap so it cannot pair with binary.old,
+            // then leave an empty backup directory as the committed marker
+            // that the predecessor shipped no bundled libraries. Rollback
+            // swaps the marker in and deletes the new libraries instead of
+            // leaving them paired with the old binary. The marker records
+            // only the committed pairing, never an in-flight update phase.
+            std::error_code clear_ec;
+            fs::remove_all(macos_libs_backup, clear_ec);
+            if (clear_ec)
+            {
+                log_message("Failed to remove the stale macOS CLI library backup at " +
+                                macos_libs_backup.string() + ": " + clear_ec.message(),
+                            LogLevel::ERR);
+                vacate_backup_aside();
+            }
+            if (!path_present(macos_libs_backup))
+            {
+                std::error_code marker_ec;
+                fs::create_directories(macos_libs_backup, marker_ec);
+                if (marker_ec)
+                {
+                    log_message("Failed to create the empty macOS CLI library backup marker at " +
+                                    macos_libs_backup.string() + ": " + marker_ec.message(),
+                                LogLevel::ERR);
+                }
+                else
+                {
+                    publish_committed_phase();
+                }
+            }
+        }
+    }
+    else
+    {
+        // Libless/plain update: binary.old was just replaced, so the stale
+        // backup no longer pairs with it. Move the backup aside and discard
+        // it here, after binary replacement succeeds. Failures are only
+        // ERR-logged, mirroring the bundled commit. When the trash clear
+        // fails, vacate the backup aside instead: a stale .old left in
+        // place would be swapped into live by a later rollback. A failed
+        // rename-aside likewise falls back to vacating aside. A trash
+        // leftover from a failed discard is retried at the next
+        // libless/plain commit clear.
+        std::error_code clear_ec;
+        fs::remove_all(macos_libs_trash, clear_ec);
+        if (clear_ec)
+        {
+            log_message("Failed to clear the stale trashed macOS CLI libraries at " +
+                            macos_libs_trash.string() + ": " + clear_ec.message(),
+                        LogLevel::ERR);
+            vacate_backup_aside();
+        }
+        else if (path_present(macos_libs_backup))
+        {
+            std::error_code rename_ec;
+            fs::rename(macos_libs_backup, macos_libs_trash, rename_ec);
+            if (rename_ec)
+            {
+                log_message("Failed to move the stale macOS CLI library backup aside to " +
+                                macos_libs_trash.string() + ": " + rename_ec.message(),
+                            LogLevel::ERR);
+                vacate_backup_aside();
+            }
+            else
+            {
+                std::error_code remove_ec;
+                fs::remove_all(macos_libs_trash, remove_ec);
+                if (remove_ec)
+                {
+                    log_message("Failed to remove the stale macOS CLI library backup at " +
+                                    macos_libs_trash.string() + ": " + remove_ec.message(),
+                                LogLevel::ERR);
+                }
+            }
+        }
+        if (!path_present(macos_libs_backup))
+        {
+            std::error_code marker_ec;
+            fs::remove(macos_libs_target / ".tb-swap-phase", marker_ec);
+            if (marker_ec)
+            {
+                log_message("Failed to remove the macOS CLI library phase marker at " +
+                                (macos_libs_target / ".tb-swap-phase").string() + ": " + marker_ec.message(),
+                            LogLevel::ERR);
+            }
+        }
     }
 #endif
 
@@ -1171,6 +2213,126 @@ UpdateResult Updater::perform_rollback(const std::string &current_binary_path)
     log_message("Rollback scheduled via batch script: " + script_path, LogLevel::INFO);
     return UpdateResult::PendingRestart;
 #else
+#ifdef __APPLE__
+    // Restore the previous libraries before touching the binary, so a library
+    // failure leaves the backup binary in place and rollback can be retried.
+    fs::path rollback_libs = fs::path(current_binary_path).parent_path() / ".torrent_builder";
+    fs::path rollback_old_libs = fs::path(current_binary_path).parent_path() / ".torrent_builder.old";
+    bool rollback_libs_swapped = false;
+    bool rollback_libs_moved = false;
+    auto undo_rollback_libs = [&]() -> std::string {
+        std::error_code ec;
+        if (rollback_libs_swapped)
+        {
+            std::error_code swap_ec;
+            if (!swap_macos_library_dirs(rollback_old_libs, rollback_libs, swap_ec))
+                return swap_ec.message();
+            return {};
+        }
+        if (rollback_libs_moved)
+        {
+            fs::rename(rollback_libs, rollback_old_libs, ec);
+            return ec ? ec.message() : std::string{};
+        }
+        return {};
+    };
+    auto validate_rollback_backup = [&]() {
+        std::error_code ec;
+        const auto old_status = fs::symlink_status(rollback_old_libs, ec);
+        if (!fs::is_directory(old_status))
+        {
+            if (!ec)
+                ec = std::make_error_code(std::errc::not_a_directory);
+            log_message("macOS CLI library backup is not a directory: " + rollback_old_libs.string(),
+                        LogLevel::ERR);
+            throw std::runtime_error("Rollback failed to restore the previous macOS libraries: " +
+                                     ec.message());
+        }
+    };
+    bool rollback_resumed = false;
+    if (is_real_directory(rollback_libs))
+    {
+        if (const auto marker = read_phase_marker(rollback_libs))
+        {
+            if (*marker == "R")
+            {
+                // A crashed rollback already swapped or moved the backup
+                // into live (the marker travelled with it); resume without
+                // swapping again. The marker is replaced by the committed
+                // phase only after the binary rollback succeeds.
+                rollback_resumed = true;
+                if (path_present(rollback_old_libs))
+                {
+                    validate_rollback_backup();
+                    rollback_libs_swapped = true;
+                }
+                else
+                {
+                    rollback_libs_moved = true;
+                }
+            }
+            else if (!marker->empty() && ((*marker)[0] == 'U' || (*marker)[0] == 'L'))
+            {
+                // An interrupted update left this marker: reconcile it here
+                // (the update entry may be unreachable when the new binary
+                // is already latest), then fall through to the normal
+                // rollback swap below.
+                reconcile_macos_phase_marker(rollback_libs, rollback_old_libs,
+                                             fs::path(current_binary_path).parent_path() / ".torrent_builder.stage",
+                                             fs::path(current_binary_path).parent_path() / ".torrent_builder.aside",
+                                             current_binary_path, old_path);
+            }
+            else if (!marker->empty() && (*marker)[0] == 'C')
+            {
+                std::error_code ec;
+                fs::remove(rollback_libs / ".tb-swap-phase", ec);
+                if (ec)
+                {
+                    log_message("Failed to remove the committed macOS CLI library phase marker at " +
+                                    (rollback_libs / ".tb-swap-phase").string() + ": " + ec.message(),
+                                LogLevel::ERR);
+                }
+            }
+            else
+            {
+                throw std::runtime_error("Rollback failed to restore the previous macOS libraries: "
+                                         "unrecognized phase marker in " +
+                                         rollback_libs.string());
+            }
+        }
+    }
+    if (!rollback_resumed && path_present(rollback_old_libs))
+    {
+        validate_rollback_backup();
+        std::error_code marker_ec;
+        if (!publish_phase_marker(rollback_old_libs, "R", marker_ec))
+        {
+            throw std::runtime_error("Rollback failed to restore the previous macOS libraries: " +
+                                     marker_ec.message());
+        }
+        if (is_real_directory(rollback_libs))
+        {
+            std::error_code swap_ec;
+            if (!swap_macos_library_dirs(rollback_old_libs, rollback_libs, swap_ec))
+            {
+                throw std::runtime_error("Rollback failed to restore the previous macOS libraries: " +
+                                         swap_ec.message());
+            }
+            rollback_libs_swapped = true;
+        }
+        else
+        {
+            std::error_code ec;
+            fs::rename(rollback_old_libs, rollback_libs, ec);
+            if (ec)
+            {
+                throw std::runtime_error("Rollback failed to restore the previous macOS libraries: " + ec.message());
+            }
+            rollback_libs_moved = true;
+        }
+    }
+#endif
+
     std::string temp_path = current_binary_path + ".rbtmp";
     try
     {
@@ -1178,7 +2340,15 @@ UpdateResult Updater::perform_rollback(const std::string &current_binary_path)
     }
     catch (const fs::filesystem_error &e)
     {
-        throw std::runtime_error("Rollback failed: " + std::string(e.what()));
+        std::string message = "Rollback failed: " + std::string(e.what());
+#ifdef __APPLE__
+        const std::string undo_error = undo_rollback_libs();
+        if (!undo_error.empty())
+        {
+            message += " (the macOS libraries could not be restored: " + undo_error + ")";
+        }
+#endif
+        throw std::runtime_error(message);
     }
 
     try
@@ -1193,7 +2363,15 @@ UpdateResult Updater::perform_rollback(const std::string &current_binary_path)
             log_message("Rollback restore also failed: " + std::string(restore_err.what()) +
                         " — binary may be missing at " + current_binary_path + ", backup at " + temp_path, LogLevel::ERR);
         }
-        throw std::runtime_error("Rollback failed: " + std::string(e.what()));
+        std::string message = "Rollback failed: " + std::string(e.what());
+#ifdef __APPLE__
+        const std::string undo_error = undo_rollback_libs();
+        if (!undo_error.empty())
+        {
+            message += " (the macOS libraries could not be restored: " + undo_error + ")";
+        }
+#endif
+        throw std::runtime_error(message);
     }
 
     try
@@ -1202,6 +2380,31 @@ UpdateResult Updater::perform_rollback(const std::string &current_binary_path)
     }
     catch (const fs::filesystem_error &)
     {
+    }
+#endif
+
+#ifdef __APPLE__
+    if (rollback_libs_swapped)
+    {
+        std::error_code ec;
+        fs::remove_all(rollback_old_libs, ec);
+        if (ec)
+        {
+            log_message("Failed to remove the new macOS libraries at " + rollback_old_libs.string() + ": " +
+                            ec.message(),
+                        LogLevel::WARNING);
+        }
+    }
+    if (rollback_libs_swapped || rollback_libs_moved)
+    {
+        std::error_code ec;
+        if (!publish_phase_marker(rollback_libs, "C" + compute_sha256(current_binary_path), ec))
+        {
+            log_message("Failed to record the committed macOS CLI library phase at " +
+                            (rollback_libs / ".tb-swap-phase").string() + ": " + ec.message(),
+                        LogLevel::ERR);
+        }
+        log_message("Restored macOS CLI libraries for rollback", LogLevel::INFO);
     }
 #endif
 

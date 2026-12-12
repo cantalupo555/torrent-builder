@@ -70,6 +70,212 @@ bool create_mock_zip(const std::string &dest_path, const std::string &binary_con
     fs::remove_all(staging);
     return rc == 0;
 }
+
+bool create_mock_zip_with_libs(const std::string &dest_path, const std::string &binary_content)
+{
+    fs::path staging = test_support::unique_temp_dir("tb_mock_zip_libs");
+    {
+        std::ofstream f(staging / "torrent_builder", std::ios::binary);
+        f << binary_content;
+    }
+    fs::permissions(staging / "torrent_builder", fs::perms::owner_all);
+    fs::create_directories(staging / ".torrent_builder" / "lib");
+    {
+        std::ofstream f(staging / ".torrent_builder" / "lib" / "libtorrent-test.dylib", std::ios::binary);
+        f << "mock dylib";
+    }
+
+    fs::remove(dest_path);
+    std::string cmd = "cd \"" + staging.string() + "\" && zip -r \"" + dest_path + "\" torrent_builder .torrent_builder > /dev/null 2>&1";
+    int rc = std::system(cmd.c_str());
+    fs::remove_all(staging);
+    return rc == 0;
+}
+
+// Broken bundled-libs layouts, by mode: 0 = .torrent_builder is a regular
+// file, 1 = lib/ exists but is empty, 2 = lib/ holds only a text file,
+// 3 = .torrent_builder without lib/, 4 = lib/ holds a directory named
+// *.dylib, 5 = lib itself is a regular file, 6 = .torrent_builder is a
+// symlink to a directory, 7 = lib/ is a symlink to a directory,
+// 8 = the .dylib entry is a symlink to a regular file. Symlink targets are
+// archived alongside (modes 6-8), so the extracted links resolve; mode 9 is
+// a dangling .torrent_builder symlink whose target is not archived;
+// mode 10 is a valid tree whose lib/subdir is read-only; mode 11 replaces the
+// binary entry with a directory; mode 12 makes it a self-referential symlink;
+// mode 13 makes it a symlink to a regular file archived alongside;
+// mode 14 puts the only dylib under lib/subdir (no top-level dylib);
+// mode 15 archives lib itself execute-only (0111) so extraction restores
+// an unreadable lib directory and bundled iteration fails with EACCES;
+// mode 16 archives lib read-only without execute (0444) so iteration
+// lists entries but their lstat fails with EACCES; mode 17 archives the
+// bundle root read-only (0500) so publishing into the staged set fails.
+bool create_mock_zip_with_broken_libs(const std::string &dest_path, const std::string &binary_content, int mode)
+{
+    fs::path staging = test_support::unique_temp_dir("tb_mock_zip_broken_libs");
+    {
+        std::ofstream f(staging / "torrent_builder", std::ios::binary);
+        f << binary_content;
+    }
+    fs::permissions(staging / "torrent_builder", fs::perms::owner_all);
+    if (mode == 11)
+    {
+        fs::remove(staging / "torrent_builder");
+        fs::create_directories(staging / "torrent_builder");
+    }
+    else if (mode == 12 || mode == 13)
+    {
+        fs::remove(staging / "torrent_builder");
+        if (mode == 12)
+        {
+            fs::create_symlink("torrent_builder", staging / "torrent_builder");
+        }
+        else
+        {
+            std::ofstream f(staging / "real_binary", std::ios::binary);
+            f << binary_content;
+            fs::create_symlink("real_binary", staging / "torrent_builder");
+        }
+    }
+    if (mode == 0)
+    {
+        std::ofstream f(staging / ".torrent_builder", std::ios::binary);
+        f << "not a directory";
+    }
+    else if (mode == 6 || mode == 9)
+    {
+        fs::create_directories(staging / "real_lib" / "lib");
+        std::ofstream f(staging / "real_lib" / "lib" / "libtorrent-test.dylib", std::ios::binary);
+        f << "mock dylib";
+        fs::create_symlink("real_lib", staging / ".torrent_builder");
+    }
+    else
+    {
+        fs::create_directories(staging / ".torrent_builder");
+        if (mode == 1)
+        {
+            fs::create_directories(staging / ".torrent_builder" / "lib");
+        }
+        else if (mode == 2)
+        {
+            fs::create_directories(staging / ".torrent_builder" / "lib");
+            std::ofstream f(staging / ".torrent_builder" / "lib" / "notes.txt", std::ios::binary);
+            f << "not a dylib";
+        }
+        else if (mode == 4)
+        {
+            fs::create_directories(staging / ".torrent_builder" / "lib" / "fake.dylib");
+        }
+        else if (mode == 5)
+        {
+            std::ofstream f(staging / ".torrent_builder" / "lib", std::ios::binary);
+            f << "lib is a file";
+        }
+        else if (mode == 7)
+        {
+            fs::create_directories(staging / "real_lib");
+            std::ofstream f(staging / "real_lib" / "libtorrent-test.dylib", std::ios::binary);
+            f << "mock dylib";
+            fs::create_symlink("../real_lib", staging / ".torrent_builder" / "lib");
+        }
+        else if (mode == 8)
+        {
+            fs::create_directories(staging / ".torrent_builder" / "lib");
+            std::ofstream f(staging / "real.dylib", std::ios::binary);
+            f << "mock dylib";
+            fs::create_symlink("../../real.dylib", staging / ".torrent_builder" / "lib" / "libtorrent-test.dylib");
+        }
+        else if (mode == 11 || mode == 12 || mode == 13)
+        {
+            fs::create_directories(staging / ".torrent_builder" / "lib");
+            std::ofstream f(staging / ".torrent_builder" / "lib" / "libtorrent-test.dylib", std::ios::binary);
+            f << "mock dylib";
+        }
+        else if (mode == 14)
+        {
+            fs::create_directories(staging / ".torrent_builder" / "lib" / "subdir");
+            std::ofstream inner(staging / ".torrent_builder" / "lib" / "subdir" / "inner.dylib", std::ios::binary);
+            inner << "inner dylib";
+        }
+        else if (mode == 15 || mode == 16 || mode == 17)
+        {
+            fs::create_directories(staging / ".torrent_builder" / "lib");
+            std::ofstream f(staging / ".torrent_builder" / "lib" / "libtorrent-test.dylib", std::ios::binary);
+            f << "mock dylib";
+        }
+        else if (mode == 10)
+        {
+            fs::create_directories(staging / ".torrent_builder" / "lib" / "subdir");
+            std::ofstream top(staging / ".torrent_builder" / "lib" / "libtorrent-test.dylib", std::ios::binary);
+            top << "mock dylib";
+            std::ofstream inner(staging / ".torrent_builder" / "lib" / "subdir" / "inner.dylib", std::ios::binary);
+            inner << "inner dylib";
+            fs::permissions(staging / ".torrent_builder" / "lib" / "subdir",
+                            fs::perms::owner_read | fs::perms::owner_exec);
+        }
+    }
+
+    if (mode == 15 || mode == 16 || mode == 17)
+    {
+        // zip(1) cannot archive an unreadable directory it must list, so
+        // the archive is written with python3 zipfile carrying explicit
+        // unix modes: lib/ is 0111 (execute-only, mode 15) or 0444
+        // (read-only without execute, mode 16) in the entry header.
+        fs::remove(dest_path);
+        const fs::path script = staging / "make15.py";
+        {
+            std::ofstream py(script);
+            py << "import sys, zipfile\n"
+                  "dest, binary = sys.argv[1], sys.argv[2]\n"
+                  "z = zipfile.ZipFile(dest, 'w', zipfile.ZIP_DEFLATED)\n"
+                  "def add_file(arc, data, mode):\n"
+                  "    info = zipfile.ZipInfo(arc)\n"
+                  "    info.external_attr = mode << 16\n"
+                  "    z.writestr(info, data)\n"
+                  "def add_dir(arc, mode):\n"
+                  "    info = zipfile.ZipInfo(arc)\n"
+                  "    info.external_attr = (mode << 16) | 0x10\n"
+                  "    z.writestr(info, b'')\n"
+                  "add_file('torrent_builder', open(binary, 'rb').read(), 0o100755)\n"
+                  "add_dir('.torrent_builder/', int(sys.argv[4], 8))\n"
+                  "add_dir('.torrent_builder/lib/', int(sys.argv[3], 8))\n"
+                  "add_file('.torrent_builder/lib/libtorrent-test.dylib', b'mock dylib', 0o100644)\n"
+                  "z.close()\n";
+        }
+        std::string cmd = "python3 \"" + script.string() + "\" \"" + dest_path + "\" \"" +
+                          (staging / "torrent_builder").string() + "\" " + (mode == 15 ? "40111" : mode == 16 ? "40444" : "40755") + " " + (mode == 17 ? "40500" : "40755") +
+                          " > /dev/null 2>&1";
+        int rc = std::system(cmd.c_str());
+        fs::remove_all(staging);
+        return rc == 0;
+    }
+
+    fs::remove(dest_path);
+    const std::string zip_flags = mode >= 6 ? "zip -yr" : "zip -r";
+    std::string zip_operands = "torrent_builder .torrent_builder";
+    if (mode == 13)
+    {
+        zip_operands += " real_binary";
+    }
+    if (mode == 6 || mode == 7)
+    {
+        zip_operands += " real_lib";
+    }
+    else if (mode == 8)
+    {
+        zip_operands += " real.dylib";
+    }
+    std::string cmd = "cd \"" + staging.string() + "\" && " + zip_flags + " \"" + dest_path + "\" " + zip_operands +
+                      " > /dev/null 2>&1";
+    int rc = std::system(cmd.c_str());
+    if (mode == 10)
+    {
+        // The read-only subdir would make remove_all throw during cleanup.
+        fs::permissions(staging / ".torrent_builder" / "lib" / "subdir", fs::perms::owner_all,
+                        fs::perm_options::add);
+    }
+    fs::remove_all(staging);
+    return rc == 0;
+}
 #endif
 }
 
@@ -878,6 +1084,107 @@ TEST_F(PerformUpdateTest, SwapsBinariesAndKeepsBackupForRollback)
     EXPECT_EQ(read_file("current_bin"), "new content");
 }
 
+TEST_F(PerformUpdateTest, PlainBinaryUpdateRestoresInterruptedLibraryBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_EQ(read_file("current_bin.old"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainBinaryUpdateClearsStaleLibraryBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_EQ(read_file("current_bin.old"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.trash"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainUpdateClearsRegularFileLibraryBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+    write_file(".torrent_builder.old", "not a directory");
+
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.trash"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainUpdateClearsDanglingSymlinkLibraryBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+    fs::create_symlink("missing-target", temp_dir / ".torrent_builder.old");
+
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::is_symlink(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.trash"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
 TEST_F(PerformUpdateTest, ReplacesStaleBackupAtStartOfSwap)
 {
     std::string current = (temp_dir / "current_bin").string();
@@ -902,6 +1209,3427 @@ TEST_F(PerformUpdateTest, FailsIfNewBinaryMissing)
     write_file("current_bin", "old");
 
     EXPECT_THROW(Updater::perform_update(newbin, current), std::runtime_error);
+}
+
+TEST_F(PerformUpdateTest, InstallsBundledMacosLibraries)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "stale.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, InstallsBundledMacosLibrariesFreshInstall)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    const auto marker_status = fs::symlink_status(temp_dir / ".torrent_builder.old");
+    EXPECT_TRUE(fs::is_directory(marker_status));
+    EXPECT_FALSE(fs::is_symlink(marker_status));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old" / "lib"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, HealFailsWhenLibraryBackupIsRegularFile)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    write_file(".torrent_builder.old", "not a directory");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_EQ(read_file(".torrent_builder.old"), "not a directory");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, HealRenameFailurePreservesBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    write_file(".torrent_builder", "live file");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_EQ(read_file(".torrent_builder"), "live file");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, HealFailsWhenLiveLibsIsSymlinkToDir)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    fs::create_directories(temp_dir / "real_live" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / "real_live" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+    fs::create_symlink("real_live", temp_dir / ".torrent_builder");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // The live target is a symlink to a directory, so it is not a real
+    // directory: heal must run, its rename onto the symlink fails, and the
+    // backup and binary stay preserved instead of being cleared below.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder"));
+    EXPECT_TRUE(fs::exists(temp_dir / "real_live" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / "real_live" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, HealFailsWhenLibraryBackupIsDanglingSymlink)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    fs::create_symlink("missing_target", temp_dir / ".torrent_builder.old");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, HealFailsWhenLibraryBackupIsSymlinkToDir)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    fs::create_directories(temp_dir / "real_backup" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / "real_backup" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    fs::create_symlink("real_backup", temp_dir / ".torrent_builder.old");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / "real_backup" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsSymlinkFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 6));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("bundled .torrent_builder is not a directory"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibSymlinkFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 7));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("bundled .torrent_builder/lib is not a directory"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledDylibSymlinkFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 8));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("contains no .dylib"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainHealFailsWhenLibraryBackupIsRegularFile)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    write_file("new_bin", "new content");
+    write_file(".torrent_builder.old", "not a directory");
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(newbin, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_EQ(read_file(".torrent_builder.old"), "not a directory");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainHealRenameFailurePreservesBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    write_file("new_bin", "new content");
+    write_file(".torrent_builder", "live file");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(newbin, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_EQ(read_file(".torrent_builder"), "live file");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainHealFailsWhenLibraryBackupIsDanglingSymlink)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    write_file("new_bin", "new content");
+    fs::create_symlink("missing_target", temp_dir / ".torrent_builder.old");
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(newbin, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainHealFailsWhenLiveLibsIsSymlinkToDir)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / "real_live" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / "real_live" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+    fs::create_symlink("real_live", temp_dir / ".torrent_builder");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(newbin, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder"));
+    EXPECT_TRUE(fs::exists(temp_dir / "real_live" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / "real_live" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainHealFailsWhenLibraryBackupIsSymlinkToDir)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / "real_backup" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / "real_backup" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    fs::create_symlink("real_backup", temp_dir / ".torrent_builder.old");
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(newbin, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to restore macOS CLI libraries after an interrupted update"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / "real_backup" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, FreshInstallRollsBackLibsWhenBinarySwapFails)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    fs::create_directories(temp_dir / "current_bin");
+    {
+        std::ofstream keep(temp_dir / "current_bin" / "keep", std::ios::binary);
+        keep << "current";
+    }
+    fs::create_directories(temp_dir / "current_bin.old");
+    {
+        std::ofstream keep(temp_dir / "current_bin.old" / "keep", std::ios::binary);
+        keep << "old";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    EXPECT_THROW(Updater::perform_update(archive, current), std::runtime_error);
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / "current_bin" / "keep"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsReadonlyTreeReportsRestoreFailure)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    fs::create_directories(temp_dir / "current_bin");
+    {
+        std::ofstream keep(temp_dir / "current_bin" / "keep", std::ios::binary);
+        keep << "current";
+    }
+    fs::create_directories(temp_dir / "current_bin.old");
+    {
+        std::ofstream keep(temp_dir / "current_bin.old" / "keep", std::ios::binary);
+        keep << "old";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 10));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    // Binary-backup rename fails (non-empty dir destination), rollback swaps
+    // libs back, then removing the new libs fails on the read-only subdir:
+    // the restore_error suffix must surface instead of a clean rollback.
+    EXPECT_NE(error.find("could not be restored"), std::string::npos) << error;
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "stale.dylib"));
+    // The failed removal leaves the read-only subdir in the staging tree;
+    // make it writable again so fixture teardown can remove temp_dir.
+    std::error_code cleanup_ec;
+    fs::permissions(temp_dir / ".torrent_builder.stage" / "lib" / "subdir", fs::perms::owner_all,
+                    fs::perm_options::add, cleanup_ec);
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, FreshInstallReadonlyLibsReportsRestoreFailure)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    fs::create_directories(temp_dir / "current_bin");
+    {
+        std::ofstream keep(temp_dir / "current_bin" / "keep", std::ios::binary);
+        keep << "current";
+    }
+    fs::create_directories(temp_dir / "current_bin.old");
+    {
+        std::ofstream keep(temp_dir / "current_bin.old" / "keep", std::ios::binary);
+        keep << "old";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 10));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    // No live libs before the update, so rollback takes the fresh-install
+    // branch and removes the just-installed target tree; the read-only
+    // subdir makes that removal fail and the restore_error suffix must
+    // surface instead of a clean rollback.
+    EXPECT_NE(error.find("could not be restored"), std::string::npos) << error;
+    EXPECT_TRUE(fs::exists(temp_dir / "current_bin" / "keep"));
+    // The failed removal leaves the read-only subdir in the installed tree;
+    // make it writable again so fixture teardown can remove temp_dir.
+    std::error_code cleanup_ec;
+    fs::permissions(temp_dir / ".torrent_builder" / "lib" / "subdir", fs::perms::owner_all,
+                    fs::perm_options::add, cleanup_ec);
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, AcceptsMacosZipWithoutBundledLibraries)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiblessZipUpdateClearsStaleLibraryBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.trash" / "lib");
+    {
+        std::ofstream stale_trash(temp_dir / ".torrent_builder.trash" / "lib" / "old-trash.dylib", std::ios::binary);
+        stale_trash << "old trash dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.trash"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsAsRegularFileFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "rollback binary");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 0));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("bundled .torrent_builder is not a directory"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file("current_bin.old"), "rollback binary");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsWithoutDylibsFailUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 1));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("bundled .torrent_builder/lib contains no .dylib"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiveLibsAsRegularFileFailsSwap)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file(".torrent_builder", "not a directory");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    EXPECT_THROW(Updater::perform_update(archive, current), std::runtime_error);
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file(".torrent_builder"), "not a directory");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledDanglingSymlinkFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 9));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("bundled .torrent_builder is not a directory"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiveLibsSymlinkToDirFailsSwap)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / "real_live" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / "real_live" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+    fs::create_symlink("real_live", temp_dir / ".torrent_builder");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to swap macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder"));
+    EXPECT_TRUE(fs::exists(temp_dir / "real_live" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, DanglingLiveLibsSymlinkFailsInstall)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_symlink("missing_target", temp_dir / ".torrent_builder");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // fs::exists follows the dangling link and reports absent, so staging
+    // takes the rename-install branch; rename(dir, dangling symlink) fails
+    // ENOTDIR on macOS (same-type rule) and the install throws fail-closed.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to install macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiveLibsSymlinkLoopFailsInspectCleanly)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_symlink(".torrent_builder", temp_dir / ".torrent_builder");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // status() on the self-referential target fails with ELOOP; staging must
+    // drop the staged libraries and temp dir and throw the inspect error
+    // instead of leaking a filesystem_error past cleanup.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to inspect the macOS CLI library directory"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LoopInspectFailureLogsStageCleanupFailure)
+{
+#ifdef __APPLE__
+    struct CwdGuard
+    {
+        fs::path previous;
+        ~CwdGuard()
+        {
+            std::error_code ec;
+            fs::current_path(previous, ec);
+        }
+    } cwd_guard{fs::current_path()};
+
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_symlink(".torrent_builder", temp_dir / ".torrent_builder");
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 10));
+    struct StageRestoreGuard
+    {
+        fs::path dir;
+        ~StageRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } stage_restore{temp_dir / ".torrent_builder.stage" / "lib" / "subdir"};
+
+    // The staged tree holds a read-only subdir, so the non-throwing stage
+    // cleanup fails ERR-only and the primary inspect error still surfaces;
+    // a throwing cleanup would mask it with a filesystem_error.
+    fs::current_path(temp_dir);
+    std::error_code remove_ec;
+    fs::remove(temp_dir / "torrent_builder.log", remove_ec);
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    std::ifstream log(temp_dir / "torrent_builder.log");
+    ASSERT_TRUE(log);
+    std::string content((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("[ERROR] - Failed to remove the staged macOS CLI libraries at "), std::string::npos) << content;
+    EXPECT_NE(error.find("Failed to inspect the macOS CLI library directory"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.stage" / "lib" / "subdir" / "inner.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, SwapFailureLogsStageCleanupFailure)
+{
+#ifdef __APPLE__
+    struct CwdGuard
+    {
+        fs::path previous;
+        ~CwdGuard()
+        {
+            std::error_code ec;
+            fs::current_path(previous, ec);
+        }
+    } cwd_guard{fs::current_path()};
+
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file(".torrent_builder", "not a directory");
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 10));
+    struct StageRestoreGuard
+    {
+        fs::path dir;
+        ~StageRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } stage_restore{temp_dir / ".torrent_builder.stage" / "lib" / "subdir"};
+
+    fs::current_path(temp_dir);
+    std::error_code remove_ec;
+    fs::remove(temp_dir / "torrent_builder.log", remove_ec);
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    std::ifstream log(temp_dir / "torrent_builder.log");
+    ASSERT_TRUE(log);
+    std::string content((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("[ERROR] - Failed to remove the staged macOS CLI libraries at "), std::string::npos) << content;
+    EXPECT_NE(error.find("Failed to swap macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file(".torrent_builder"), "not a directory");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.stage" / "lib" / "subdir" / "inner.dylib"));
+    // The partial cleanup removes the planted marker at the writable stage
+    // root while retaining only the read-only subtree above.
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage" / ".tb-swap-phase"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, InstallFailureLogsStageCleanupFailure)
+{
+#ifdef __APPLE__
+    struct CwdGuard
+    {
+        fs::path previous;
+        ~CwdGuard()
+        {
+            std::error_code ec;
+            fs::current_path(previous, ec);
+        }
+    } cwd_guard{fs::current_path()};
+
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_symlink("missing_target", temp_dir / ".torrent_builder");
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 10));
+    struct StageRestoreGuard
+    {
+        fs::path dir;
+        ~StageRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } stage_restore{temp_dir / ".torrent_builder.stage" / "lib" / "subdir"};
+
+    fs::current_path(temp_dir);
+    std::error_code remove_ec;
+    fs::remove(temp_dir / "torrent_builder.log", remove_ec);
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    std::ifstream log(temp_dir / "torrent_builder.log");
+    ASSERT_TRUE(log);
+    std::string content((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("[ERROR] - Failed to remove the staged macOS CLI libraries at "), std::string::npos) << content;
+    EXPECT_NE(error.find("Failed to install macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.stage" / "lib" / "subdir" / "inner.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, ZipWithDirectoryBinaryEntryFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 11));
+
+    // A directory at the binary entry must fail extraction validation
+    // instead of being chmodded and renamed into place as the executable.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to extract macOS zip archive"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, ZipWithLoopingBinarySymlinkFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 12));
+
+    // A self-referential binary entry makes a following exists() throw
+    // ELOOP past cleanup; the non-throwing status check must reject it and
+    // still clean the extraction directory.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to extract macOS zip archive"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, ZipWithSymlinkToRegularBinaryEntryFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 13));
+
+    // A symlink to a regular file must be rejected on its own type: a
+    // following status check would pass it and rename the link itself into
+    // place as the executable.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to extract macOS zip archive"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsWithOnlyTextFilesFailUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 2));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("contains no .dylib"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsWithoutLibDirFailUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 3));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("contains no .dylib"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsDylibDirectoryFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 4));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("contains no .dylib"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsUnreadableLibDirFailsInspect)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 15));
+    // The extraction tree keeps the unreadable lib dir; the guard restores
+    // write permission on every exit path so fixture teardown can remove it.
+    struct LibRestoreGuard
+    {
+        fs::path dir;
+        ~LibRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } lib_restore{temp_dir / ".torrent_builder_update" / ".torrent_builder" / "lib"};
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    // Iteration over the execute-only lib dir fails with EACCES, which must
+    // surface as the inspect error, not fall through to contains-no-.dylib.
+    EXPECT_NE(error.find("Failed to inspect the bundled macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsLibWithoutExecFailsInspect)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 16));
+    struct LibRestoreGuard
+    {
+        fs::path dir;
+        ~LibRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } lib_restore{temp_dir / ".torrent_builder_update" / ".torrent_builder" / "lib"};
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    // Iteration lists the read-only lib but lstat of its entries fails
+    // without execute permission; that must surface as the inspect error,
+    // not fall through to contains-no-.dylib.
+    EXPECT_NE(error.find("Failed to inspect the bundled macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibsWithOnlyNestedDylibFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 14));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("contains no .dylib"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledLibAsRegularFileFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream live_lib(temp_dir / ".torrent_builder" / "lib" / "live.dylib", std::ios::binary);
+        live_lib << "live dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 5));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("bundled .torrent_builder/lib is not a directory"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "live.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, IgnoresStaleUpdateDirectoryWhenZipHasNoLibraries)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder_update" / ".torrent_builder" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder_update" / ".torrent_builder" / "lib" / "stale.dylib",
+                             std::ios::binary);
+        stale << "stale dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, ReplacesStaleMacosLibraryBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "installed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, FailsWhenUpdateDirectoryCannotBeCleared)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+    fs::create_directories(temp_dir / ".torrent_builder_update" / "child");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder_update" / "child" / "file", std::ios::binary);
+        stale << "stale";
+    }
+    fs::permissions(temp_dir, fs::perms::owner_read | fs::perms::owner_exec);
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    fs::permissions(temp_dir, fs::perms::owner_all, fs::perm_options::add);
+    EXPECT_NE(error.find("Failed to clear macOS update directory"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateDirectoryCreateFailureFailsUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+    fs::permissions(temp_dir, fs::perms::owner_read | fs::perms::owner_exec);
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    fs::permissions(temp_dir, fs::perms::owner_all, fs::perm_options::add);
+    EXPECT_NE(error.find("Failed to create macOS update directory"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, RestoresInterruptedMacosLibrariesFromLiblessZip)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, RestoresInterruptedMacosLibrariesBeforeUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, FailsWhenStaleStagedLibrariesCannotBeCleared)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream staged(temp_dir / ".torrent_builder.stage" / "lib" / "stale-stage.dylib", std::ios::binary);
+        staged << "stale staged dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.stage", fs::perms::owner_read | fs::perms::owner_exec);
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    fs::permissions(temp_dir / ".torrent_builder.stage", fs::perms::owner_all, fs::perm_options::add);
+    EXPECT_NE(error.find("Failed to clear the stale staged macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "installed.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, ClearsWritableStaleStagedLibrariesOnBundledUpdate)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream staged(temp_dir / ".torrent_builder.stage" / "lib" / "stale-stage.dylib", std::ios::binary);
+        staged << "stale staged dylib";
+    }
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "stale-stage.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "installed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiblessZipUpdateTrashesReadonlyStaleBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.old" / "lib", fs::perms::owner_read | fs::perms::owner_exec);
+    struct RestoreGuard
+    {
+        fs::path dir;
+        ~RestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    };
+    RestoreGuard restore_0{temp_dir / ".torrent_builder.trash/lib"};
+    RestoreGuard restore_1{temp_dir / ".torrent_builder.old/lib"};
+
+
+    struct CwdGuard
+    {
+        fs::path previous;
+        ~CwdGuard()
+        {
+            std::error_code ec;
+            fs::current_path(previous, ec);
+        }
+    } cwd_guard{fs::current_path()};
+
+    // The read-only stale backup is moved aside only after the binary
+    // replacement succeeds; discarding it then fails ERR-only, so the
+    // update succeeds and the trashed tree remains until the next attempt.
+    fs::current_path(temp_dir);
+    std::error_code remove_ec;
+    fs::remove(temp_dir / "torrent_builder.log", remove_ec);
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "installed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.trash" / "lib" / "stale.dylib"));
+
+    std::ifstream log(temp_dir / "torrent_builder.log");
+    ASSERT_TRUE(log);
+    std::string content((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("Failed to remove the stale macOS CLI library backup at "), std::string::npos) << content;
+
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainBinaryUpdateTrashesReadonlyStaleBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.old" / "lib", fs::perms::owner_read | fs::perms::owner_exec);
+    struct RestoreGuard
+    {
+        fs::path dir;
+        ~RestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    };
+    RestoreGuard restore_0{temp_dir / ".torrent_builder.trash/lib"};
+    RestoreGuard restore_1{temp_dir / ".torrent_builder.old/lib"};
+
+
+    // The read-only stale backup is moved aside only after the binary
+    // replacement succeeds; discarding it then fails ERR-only, so the
+    // update succeeds and the trashed tree remains until the next attempt.
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "installed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.trash" / "lib" / "stale.dylib"));
+
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiblessTrashClearFailureVacatesStaleBackup)
+{
+#ifdef __APPLE__
+    struct CwdGuard
+    {
+        fs::path previous;
+        ~CwdGuard()
+        {
+            std::error_code ec;
+            fs::current_path(previous, ec);
+        }
+    } cwd_guard{fs::current_path()};
+
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.trash" / "lib");
+    {
+        std::ofstream old_trash(temp_dir / ".torrent_builder.trash" / "lib" / "old-trash.dylib", std::ios::binary);
+        old_trash << "old trash dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.trash" / "lib",
+                    fs::perms::owner_read | fs::perms::owner_exec);
+    struct RestoreGuard
+    {
+        fs::path dir;
+        ~RestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    };
+    RestoreGuard restore_0{temp_dir / ".torrent_builder.trash/lib"};
+
+
+    // Clearing the seeded read-only trash fails at the post-binary commit;
+    // the commit then vacates the stale backup directly (ERR-only), so a
+    // later rollback cannot swap it into live, while the update succeeds
+    // and the read-only trash tree is retained for the next attempt.
+    fs::current_path(temp_dir);
+    std::error_code remove_ec;
+    fs::remove(temp_dir / "torrent_builder.log", remove_ec);
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+
+    std::ifstream log(temp_dir / "torrent_builder.log");
+    ASSERT_TRUE(log);
+    std::string content((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("Failed to clear the stale trashed macOS CLI libraries at "), std::string::npos) << content;
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "installed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.trash" / "lib" / "old-trash.dylib"));
+
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, TrashClearAndVacateFailureKeepsStaleBackup)
+{
+#ifdef __APPLE__
+    struct CwdGuard
+    {
+        fs::path previous;
+        ~CwdGuard()
+        {
+            std::error_code ec;
+            fs::current_path(previous, ec);
+        }
+    } cwd_guard{fs::current_path()};
+
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.old" / "lib",
+                    fs::perms::owner_read | fs::perms::owner_exec);
+    fs::create_directories(temp_dir / ".torrent_builder.trash" / "lib");
+    {
+        std::ofstream old_trash(temp_dir / ".torrent_builder.trash" / "lib" / "old-trash.dylib", std::ios::binary);
+        old_trash << "old trash dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.trash" / "lib",
+                    fs::perms::owner_read | fs::perms::owner_exec);
+    struct RestoreGuard
+    {
+        fs::path dir;
+        ~RestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    };
+    RestoreGuard restore_0{temp_dir / ".torrent_builder.trash/lib"};
+    RestoreGuard restore_1{temp_dir / ".torrent_builder.aside/lib"};
+    RestoreGuard restore_2{temp_dir / ".torrent_builder.old/lib"};
+
+
+    // Double fault: the trash clear fails and discarding the read-only
+    // stale backup from the aside slot fails too. The backup is still
+    // vacated out of the rollback-trusted .old slot by rename; both
+    // failures are ERR-logged only and the update still succeeds.
+    fs::current_path(temp_dir);
+    std::error_code remove_ec;
+    fs::remove(temp_dir / "torrent_builder.log", remove_ec);
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+
+    std::ifstream log(temp_dir / "torrent_builder.log");
+    ASSERT_TRUE(log);
+    std::string content((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("Failed to clear the stale trashed macOS CLI libraries at "), std::string::npos) << content;
+    EXPECT_NE(content.find("Failed to remove the stale aside macOS CLI libraries at "), std::string::npos) << content;
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "installed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.aside" / "lib" / "stale.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.trash" / "lib" / "old-trash.dylib"));
+
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiblessTrashClearFailureVacatesViaAsideFallback)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.trash" / "lib");
+    {
+        std::ofstream old_trash(temp_dir / ".torrent_builder.trash" / "lib" / "old-trash.dylib", std::ios::binary);
+        old_trash << "old trash dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.trash" / "lib",
+                    fs::perms::owner_read | fs::perms::owner_exec);
+    fs::create_directories(temp_dir / ".torrent_builder.aside" / "lib");
+    {
+        std::ofstream old_aside(temp_dir / ".torrent_builder.aside" / "lib" / "old-aside.dylib", std::ios::binary);
+        old_aside << "old aside dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.aside" / "lib",
+                    fs::perms::owner_read | fs::perms::owner_exec);
+    struct RestoreGuard
+    {
+        fs::path dir;
+        ~RestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } trash_restore{temp_dir / ".torrent_builder.trash" / "lib"};
+    RestoreGuard aside_restore{temp_dir / ".torrent_builder.aside" / "lib"};
+
+    // Trash clear fails, aside clear fails, and the rename onto the
+    // non-empty aside fails too; the helper falls back to removing the
+    // writable backup directly. The stale backup is gone from .old.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "installed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.aside" / "lib" / "old-aside.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.trash" / "lib" / "old-trash.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainTrashClearFailureVacatesStaleBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.trash" / "lib");
+    {
+        std::ofstream old_trash(temp_dir / ".torrent_builder.trash" / "lib" / "old-trash.dylib", std::ios::binary);
+        old_trash << "old trash dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.trash" / "lib",
+                    fs::perms::owner_read | fs::perms::owner_exec);
+    struct RestoreGuard
+    {
+        fs::path dir;
+        ~RestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    };
+    RestoreGuard restore_0{temp_dir / ".torrent_builder.trash/lib"};
+
+
+    // Same post-binary trash-clear failure as the libless twin: the stale
+    // backup is vacated directly so rollback cannot trust it, ERR-only.
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "installed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.trash" / "lib" / "old-trash.dylib"));
+
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdatePhaseMarkerContent)
+{
+    write_file("current_bin", "old content");
+    EXPECT_EQ(macos_update_phase_marker((temp_dir / "current_bin").string(), true),
+              "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+              "s");
+    EXPECT_EQ(macos_update_phase_marker((temp_dir / "current_bin").string(), false),
+              "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+              "m");
+}
+
+TEST_F(PerformUpdateTest, SecondUpdateConsumesCommittedMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "C0000000000000000000000000000000000000000000000000000000000000000");
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // A committed marker from the previous update is normalized on entry:
+    // removed and the update proceeds down the regular staging path.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "cur.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcilePreBinaryCrash)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "prev binary");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "s");
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // Crash after the library swap but before the binary swap: the marker
+    // hash matches the still-current binary, so reconcile swaps back and
+    // the fresh update commits the previous set as the backup.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_EQ(read_file("current_bin.old"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "prev.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "crashed.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcilePostBinaryCrash)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "new content");
+    write_file("current_bin.old", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "s");
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "newer content"));
+
+    // Crash after the binary swap but before the commit: the marker hash
+    // matches binary.old, so reconcile vacates the stale backup aside and
+    // promotes the staged previous set before the fresh update proceeds.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "newer content");
+    EXPECT_EQ(read_file("current_bin.old"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "crashed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.aside"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainUpdateReconcilesRollbackMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    write_file("current_bin.old", "prev binary");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "R");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder.old" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+
+    // A crashed rollback left the previous libraries live with an R
+    // marker and binary.old still present; the plain update undoes that
+    // swap first, then its libless commit vacates the restored backup.
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_EQ(read_file("current_bin.old"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.trash"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledCommitLeavesCommittedPhaseMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.aside" / "lib");
+    {
+        std::ofstream old_aside(temp_dir / ".torrent_builder.aside" / "lib" / "old-aside.dylib", std::ios::binary);
+        old_aside << "old aside dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.aside"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcilePreBinaryMoveCrash)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    write_file("current_bin.old", "prev binary");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "m");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // Fresh-install crash after the rename-install but before the binary
+    // swap: reconcile moves the crashed set back to the stage slot, heal
+    // restores the backup, and the fresh update commits it as the backup.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_EQ(read_file("current_bin.old"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "crashed.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcilePostBinaryMoveCrash)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "new content");
+    write_file("current_bin.old", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "m");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "newer content"));
+
+    // Fresh-install crash after the binary swap: reconcile vacates the
+    // stale backup aside and leaves an empty backup marker for the fresh
+    // update to commit against.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "newer content");
+    EXPECT_EQ(read_file("current_bin.old"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "crashed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.aside"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateRejectsMismatchedPhaseMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U0000000000000000000000000000000000000000000000000000000000000000s");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("does not match the current or previous binary"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "U");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateRejectsUnrecognizedPhaseMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "garbage");
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("unrecognized phase marker"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase"), "garbage");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcileRollbackMarkerWithoutBinaryOld)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "R");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder.old" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // R marker with no binary.old: the crashed rollback already restored
+    // the binary, so reconcile only removes the marker and the update
+    // proceeds with the live set undisplaced.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_EQ(read_file("current_bin.old"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "new.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, StagingPublishFailureThrowsAndCleansUp)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+    struct CurrentRestoreGuard
+    {
+        fs::path file;
+        ~CurrentRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(file, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } current_restore{temp_dir / "current_bin"};
+    fs::permissions(temp_dir / "current_bin", fs::perms::none);
+
+    // The current binary cannot be hashed, so no valid phase marker can be
+    // published into the stage; staging fails before any swap.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to stage the macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainUpdateReconcilesRollbackMoveBack)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    write_file("current_bin.old", "prev binary");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "R");
+
+    // Crashed moved-rollback (no backup slot): reconcile renames live back
+    // to the backup slot, heal restores it, and no marker remains in live.
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / ".tb-swap-phase"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainUpdateConsumesCommittedMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "C0000000000000000000000000000000000000000000000000000000000000000");
+
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / ".tb-swap-phase"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcilePostBinaryVacateFailureThrows)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "new content");
+    write_file("current_bin.old", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "s");
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.old" / "lib", fs::perms::owner_read | fs::perms::owner_exec);
+    fs::create_directories(temp_dir / ".torrent_builder.aside" / "lib");
+    {
+        std::ofstream old_aside(temp_dir / ".torrent_builder.aside" / "lib" / "old-aside.dylib", std::ios::binary);
+        old_aside << "old aside dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.aside" / "lib", fs::perms::owner_read | fs::perms::owner_exec);
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "newer content"));
+
+    // Post-binary reconcile cannot vacate the read-only stale backup
+    // (aside clear and rename both fail, removal fails): it throws with
+    // the marker kept so a retry can reconcile again.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("stale library backup could not be vacated"), std::string::npos) << error;
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "U");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib"));
+
+    std::error_code cleanup_ec;
+    fs::permissions(temp_dir / ".torrent_builder.old" / "lib", fs::perms::owner_all, fs::perm_options::add,
+                    cleanup_ec);
+    fs::permissions(temp_dir / ".torrent_builder.aside" / "lib", fs::perms::owner_all, fs::perm_options::add,
+                    cleanup_ec);
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcileCommittedBackupMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "new content");
+    write_file("current_bin.old", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "s");
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream orphan_lib(temp_dir / ".torrent_builder.stage" / "lib" / "orphan.dylib", std::ios::binary);
+        orphan_lib << "orphan dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.old" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    write_file(".torrent_builder.old/.tb-swap-phase",
+               "C34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d");
+    fs::permissions(temp_dir / ".torrent_builder.old" / "lib", fs::perms::owner_read | fs::perms::owner_exec);
+    struct PrevRestoreGuard
+    {
+        fs::path dir;
+        ~PrevRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } prev_restore{temp_dir / ".torrent_builder.stage" / "lib"};
+    PrevRestoreGuard prev_restore_old{temp_dir / ".torrent_builder.old" / "lib"};
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "newer content"));
+
+    // Crash after the commit exchange landed the previous set in .old
+    // (carrying its C marker) but before C reached live: reconcile keeps
+    // that backup instead of vacating it, and the fresh commit discards
+    // it through the swap orphan, which stays in stage read-only.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "crashed.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.aside"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcilePostBinaryStageNotDirectoryThrows)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "new content");
+    write_file("current_bin.old", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "s");
+    write_file(".torrent_builder.stage", "not a directory");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "newer content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("staged libraries are missing or not a directory"), std::string::npos) << error;
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "U");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.aside"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcileLoopOldBinaryThrows)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_symlink("current_bin.old", temp_dir / "current_bin.old");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "R");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder.old" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // A self-looping binary.old makes the non-throwing status fail with
+    // ELOOP; reconcile must surface its own error (temp cleaned, marker
+    // kept) instead of leaking a filesystem_error.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to reconcile an interrupted macOS update"), std::string::npos) << error;
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase"), "R");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "new.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiblessMarkerPublishFailureThrows)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    struct LiveRestoreGuard
+    {
+        fs::path dir;
+        ~LiveRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } live_restore{temp_dir / ".torrent_builder"};
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+    fs::permissions(temp_dir / ".torrent_builder", fs::perms::owner_read | fs::perms::owner_exec);
+
+    // The libless phase marker cannot be created in the read-only live
+    // root; the update fails before touching the binary.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to stage the macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainUpdateConsumesLiblessMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "L34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+
+    // Pre-binary libless marker for the still-current binary: entry
+    // reconcile removes it and the plain commit proceeds normally.
+    EXPECT_EQ(Updater::perform_update(newbin, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / ".tb-swap-phase"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateRejectsLongPhaseMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "sX");
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("does not match the current or previous binary"), std::string::npos) << error;
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateRejectsBadSuffixPhaseMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "x");
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("does not match the current or previous binary"), std::string::npos) << error;
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateRejectsShortRollbackMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "Rx");
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("unrecognized phase marker"), std::string::npos) << error;
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase"), "Rx");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcileMarkerWithTrailingSpace)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "new content");
+    write_file("current_bin.old", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "s \n");
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "newer content"));
+
+    // Trailing whitespace is trimmed by the marker reader, so the
+    // post-binary marker still reconciles and the update succeeds.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "crashed.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiblessMarkerHashFailureThrows)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+    struct CurrentRestoreGuard
+    {
+        fs::path file;
+        ~CurrentRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(file, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } current_restore{temp_dir / "current_bin"};
+    fs::permissions(temp_dir / "current_bin", fs::perms::none);
+
+    // The libless marker hash of an unreadable current binary is empty, so
+    // the marker is malformed and staging fails before touching anything.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to stage the macOS CLI libraries"), std::string::npos) << error;
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / ".tb-swap-phase"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcileCommittedPublishFailureThrows)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "new content");
+    write_file("current_bin.old", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "s");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.old" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    write_file(".torrent_builder.old/.tb-swap-phase",
+               "C34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d");
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "newer content"));
+    struct LiveRestoreGuard
+    {
+        fs::path dir;
+        ~LiveRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } live_restore{temp_dir / ".torrent_builder"};
+    fs::permissions(temp_dir / ".torrent_builder", fs::perms::owner_read | fs::perms::owner_exec);
+
+    // The committed-backup honor path must publish C into live; with the
+    // live root read-only that publish fails and reconcile throws with
+    // the U marker kept instead of proceeding unrecorded.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to reconcile an interrupted macOS update"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "U");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "prev.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledCommitPlantFailureFallsBackToVacateRename)
+{
+#ifdef __APPLE__
+    struct CwdGuard
+    {
+        fs::path previous;
+        ~CwdGuard()
+        {
+            std::error_code ec;
+            fs::current_path(previous, ec);
+        }
+    } cwd_guard{fs::current_path()};
+    struct RestoreGuard
+    {
+        fs::path dir;
+        ~RestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    };
+    RestoreGuard backup_restore{temp_dir / ".torrent_builder.old"};
+    RestoreGuard aside_restore{temp_dir / ".torrent_builder.aside/lib"};
+
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    struct LiveRootGuard
+    {
+        fs::path dir;
+        ~LiveRootGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } live_restore{temp_dir / ".torrent_builder"};
+    fs::permissions(temp_dir / ".torrent_builder", fs::perms::owner_read | fs::perms::owner_exec);
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.old" / "lib", fs::perms::owner_read | fs::perms::owner_exec);
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // The displaced set sits in a read-only stage root at commit time, so
+    // the stage C-plant fails; the commit must vacate the stale backup
+    // aside and rename instead of exchanging into a markerless backup.
+    fs::current_path(temp_dir);
+    std::error_code remove_ec;
+    fs::remove(temp_dir / "torrent_builder.log", remove_ec);
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+
+    std::ifstream log(temp_dir / "torrent_builder.log");
+    ASSERT_TRUE(log);
+    std::string content((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("Failed to record the committed macOS CLI library phase at "), std::string::npos) << content;
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "prev.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.aside" / "lib" / "stale.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateReconcilePostBinaryStageAbsentBackupPreserved)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "new content");
+    write_file("current_bin.old", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream crashed_lib(temp_dir / ".torrent_builder" / "lib" / "crashed.dylib", std::ios::binary);
+        crashed_lib << "crashed dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "s");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.old" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "newer content"));
+
+    // Post-binary crash with the stage already consumed by the landed
+    // commit exchange: reconcile treats the present backup as committed
+    // instead of throwing on the missing stage.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "newer content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "crashed.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.aside"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, UpdateRejectsMalformedLiblessMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("current_bin", "old content");
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "L34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d"
+               "s");
+
+    std::string error;
+    try
+    {
+        Updater::perform_update(newbin, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("does not match the current or previous binary"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "old content");
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "L");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledReadonlyStageRootFailsPublish)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    ASSERT_TRUE(create_mock_zip_with_broken_libs(archive, "new content", 17));
+    struct StageRestoreGuard
+    {
+        fs::path dir;
+        ~StageRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } stage_restore{temp_dir / ".torrent_builder.stage"};
+    StageRestoreGuard temp_restore{temp_dir / ".torrent_builder_update" / ".torrent_builder"};
+
+    // The staged root extracts read-only, so publishing the phase marker
+    // into it fails with a valid hash and staging throws before any swap.
+    std::string error;
+    try
+    {
+        Updater::perform_update(archive, current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Failed to stage the macOS CLI libraries"), std::string::npos) << error;
+    // The read-only bundle root survives somewhere: either still in the
+    // extraction temp (rename/publish refused) or retained in the stage
+    // slot after partial cleanup deleted the staged dylib.
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.stage") ||
+                fs::exists(temp_dir / ".torrent_builder_update" / ".torrent_builder"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+    EXPECT_EQ(read_file("current_bin"), "old content");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, RestoresBundledMacosLibrariesWhenBinarySwapFails)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    fs::create_directories(temp_dir / "current_bin");
+    {
+        std::ofstream keep(temp_dir / "current_bin" / "keep", std::ios::binary);
+        keep << "current";
+    }
+    fs::create_directories(temp_dir / "current_bin.old");
+    {
+        std::ofstream keep(temp_dir / "current_bin.old" / "keep", std::ios::binary);
+        keep << "old";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    EXPECT_THROW(Updater::perform_update(archive, current), std::runtime_error);
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "stale.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder_update"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledBinarySwapFailurePreservesPairedLibraryBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    fs::create_directories(temp_dir / "current_bin");
+    {
+        std::ofstream keep(temp_dir / "current_bin" / "keep", std::ios::binary);
+        keep << "current";
+    }
+    fs::create_directories(temp_dir / "current_bin.old");
+    {
+        std::ofstream keep(temp_dir / "current_bin.old" / "keep", std::ios::binary);
+        keep << "old";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream paired(temp_dir / ".torrent_builder.old" / "lib" / "paired.dylib", std::ios::binary);
+        paired << "previous dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // Binary replacement fails: renaming current_bin onto the non-empty
+    // current_bin.old directory fails, so the update rolls the libraries
+    // back. The paired backup must survive untouched so a later rollback
+    // restores binary.old with the libraries it pairs with.
+    EXPECT_THROW(Updater::perform_update(archive, current), std::runtime_error);
+    EXPECT_TRUE(fs::exists(temp_dir / "current_bin" / "keep"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "stale.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "paired.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledUpdateCommitsOverRegularFileBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    write_file(".torrent_builder.old", "not a directory");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // The stale backup is a regular file, which the commit swap refuses;
+    // the fallback removes it and commits the displaced libraries instead.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_TRUE(fs::is_directory(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "installed.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder.old/.tb-swap-phase"),
+              "C34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledCommitReadonlyStaleBackupLogsRemoveFailure)
+{
+#ifdef __APPLE__
+    struct CwdGuard
+    {
+        fs::path previous;
+        ~CwdGuard()
+        {
+            std::error_code ec;
+            fs::current_path(previous, ec);
+        }
+    } cwd_guard{fs::current_path()};
+
+    struct RestoreGuard
+    {
+        fs::path dir;
+        ~RestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    };
+    RestoreGuard restore_0{temp_dir / ".torrent_builder.stage/lib/subdir"};
+    RestoreGuard restore_1{temp_dir / ".torrent_builder.old/lib/subdir"};
+
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib" / "subdir");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+        std::ofstream inner(temp_dir / ".torrent_builder.old" / "lib" / "subdir" / "inner.dylib", std::ios::binary);
+        inner << "inner dylib";
+    }
+    fs::permissions(temp_dir / ".torrent_builder.old" / "lib" / "subdir",
+                    fs::perms::owner_read | fs::perms::owner_exec);
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    fs::current_path(temp_dir);
+    std::error_code remove_ec;
+    fs::remove(temp_dir / "torrent_builder.log", remove_ec);
+
+    // The commit discard fails removing the read-only stale tree from the
+    // staging slot; the update still succeeds and the failure is ERR-logged.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+
+    std::ifstream log(temp_dir / "torrent_builder.log");
+    ASSERT_TRUE(log);
+    std::string content((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+    EXPECT_NE(content.find("Failed to remove the stale macOS CLI library backup"), std::string::npos) << content;
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "installed.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.stage"));
+    EXPECT_EQ(read_file(".torrent_builder.old/.tb-swap-phase"),
+              "C34a780ad578b997db55b260beb60b501f3e04d30ba1a51fcf43cd8dd1241780d");
+
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, LiblessBinarySwapFailureKeepsStaleBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    fs::create_directories(temp_dir / "current_bin");
+    {
+        std::ofstream keep(temp_dir / "current_bin" / "keep", std::ios::binary);
+        keep << "current";
+    }
+    fs::create_directories(temp_dir / "current_bin.old");
+    {
+        std::ofstream keep(temp_dir / "current_bin.old" / "keep", std::ios::binary);
+        keep << "old";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream paired(temp_dir / ".torrent_builder.old" / "lib" / "paired.dylib", std::ios::binary);
+        paired << "previous dylib";
+    }
+
+    ASSERT_TRUE(create_mock_zip(archive, "new content"));
+
+    // Binary replacement fails (renaming current_bin onto the non-empty
+    // current_bin.old directory); the stale backup was never moved, so it
+    // stays paired with the preserved binary.old.
+    EXPECT_THROW(Updater::perform_update(archive, current), std::runtime_error);
+    EXPECT_TRUE(fs::exists(temp_dir / "current_bin" / "keep"));
+    EXPECT_TRUE(fs::exists(temp_dir / "current_bin.old" / "keep"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "stale.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "paired.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.trash"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, PlainBinarySwapFailureKeepsStaleBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string newbin = (temp_dir / "new_bin").string();
+    write_file("new_bin", "new content");
+    fs::create_directories(temp_dir / "current_bin");
+    {
+        std::ofstream keep(temp_dir / "current_bin" / "keep", std::ios::binary);
+        keep << "current";
+    }
+    fs::create_directories(temp_dir / "current_bin.old");
+    {
+        std::ofstream keep(temp_dir / "current_bin.old" / "keep", std::ios::binary);
+        keep << "old";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream stale(temp_dir / ".torrent_builder" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream paired(temp_dir / ".torrent_builder.old" / "lib" / "paired.dylib", std::ios::binary);
+        paired << "previous dylib";
+    }
+
+    // Binary replacement fails (renaming current_bin onto the non-empty
+    // current_bin.old directory); the stale backup was never moved, so it
+    // stays paired with the preserved binary.old.
+    EXPECT_THROW(Updater::perform_update(newbin, current), std::runtime_error);
+    EXPECT_TRUE(fs::exists(temp_dir / "current_bin" / "keep"));
+    EXPECT_TRUE(fs::exists(temp_dir / "current_bin.old" / "keep"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "stale.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "paired.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.trash"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformUpdateTest, BundledUpdateCommitsOverSymlinkBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    std::string archive = (temp_dir / "update.zip").string();
+    write_file("current_bin", "old content");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream installed(temp_dir / ".torrent_builder" / "lib" / "installed.dylib", std::ios::binary);
+        installed << "installed dylib";
+    }
+    fs::create_directories(temp_dir / "real_backup" / "lib");
+    {
+        std::ofstream stale(temp_dir / "real_backup" / "lib" / "stale.dylib", std::ios::binary);
+        stale << "stale dylib";
+    }
+    fs::create_symlink("real_backup", temp_dir / ".torrent_builder.old");
+
+    ASSERT_TRUE(create_mock_zip_with_libs(archive, "new content"));
+
+    // The stale backup is a symlink to a directory, which the commit swap
+    // refuses; the fallback removes the link itself and commits the
+    // displaced libraries as a real directory.
+    EXPECT_EQ(Updater::perform_update(archive, current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "new content");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "libtorrent-test.dylib"));
+    EXPECT_FALSE(fs::is_symlink(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::is_directory(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "installed.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / "real_backup" / "lib" / "stale.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
 }
 
 class PerformRollbackTest : public ::testing::Test
@@ -943,6 +4671,955 @@ TEST_F(PerformRollbackTest, RestoresOldVersion)
     EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
     EXPECT_FALSE(fs::exists(temp_dir / "current_bin.old"));
     EXPECT_EQ(read_file("current_bin"), "old version");
+}
+
+TEST_F(PerformRollbackTest, RestoresBundledMacosLibraries)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream current_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        current_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.new" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.new" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_FALSE(fs::exists(temp_dir / "current_bin.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.new" / "lib" / "stale.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, DeletesNewLibsWhenBackupMarkerIsEmptyDir)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old");
+
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    const auto live_status = fs::symlink_status(temp_dir / ".torrent_builder");
+    EXPECT_TRUE(fs::is_directory(live_status));
+    EXPECT_FALSE(fs::is_symlink(live_status));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, ResumesSwappedRollbackMarkedInLive)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "R");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder.old" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+
+    // Crashed after the rollback swap: live already holds the previous
+    // libraries and carries the R marker, so the retry must not swap again.
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, ResumesMovedRollbackMarkedInLive)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "R");
+
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, ReusesMarkerLeftInBackupByUndo)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder.old/.tb-swap-phase", "R");
+
+    // Marker still in the backup means no swap happened yet (undo put it
+    // back), so the rollback proceeds normally and swaps.
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackMarkerCreateFailureThrows)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    struct BackupRestoreGuard
+    {
+        fs::path dir;
+        ~BackupRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } backup_restore{temp_dir / ".torrent_builder.old"};
+    fs::permissions(temp_dir / ".torrent_builder.old", fs::perms::owner_read | fs::perms::owner_exec);
+
+    // The phase marker cannot be created in the read-only backup root;
+    // rollback must fail retryably before touching the binary instead of
+    // proceeding unmarked.
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Rollback failed to restore the previous macOS libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_EQ(read_file("current_bin.old"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackReconcilesUpdateMarkerPostBinary)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "U810e0a408c7146f0af24c1a05aa7fc9a34bb16fcda2b0566ff2bba739f28e58e"
+               "s");
+    fs::create_directories(temp_dir / ".torrent_builder.stage" / "lib");
+    {
+        std::ofstream prev_lib(temp_dir / ".torrent_builder.stage" / "lib" / "prev.dylib", std::ios::binary);
+        prev_lib << "prev dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+
+    // Crashed update after the binary swap: rollback reconciles the U
+    // marker (stale backup aside, staged previous set promoted) and then
+    // rolls back normally against the promoted backup.
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "prev.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.stage"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.aside"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackKeepsLiveLibsOnLiblessMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream cur_lib(temp_dir / ".torrent_builder" / "lib" / "cur.dylib", std::ios::binary);
+        cur_lib << "cur dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "L810e0a408c7146f0af24c1a05aa7fc9a34bb16fcda2b0566ff2bba739f28e58e");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream stale_lib(temp_dir / ".torrent_builder.old" / "lib" / "stale.dylib", std::ios::binary);
+        stale_lib << "stale dylib";
+    }
+
+    // Crashed libless update after the binary swap: the live set serves
+    // both binaries, so rollback vacates the stale backup aside and
+    // keeps the live libraries instead of swapping the stale set in.
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "cur.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.aside"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder" / ".tb-swap-phase"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackRejectsShortRollbackMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "Rx");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("unrecognized phase marker"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase"), "Rx");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackResumesMarkerWithTrailingNewline)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "R\n");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder.old" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackMarkerSymlinkIsNotFollowed)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    write_file("marker_victim", "R");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    fs::create_symlink("../marker_victim", temp_dir / ".torrent_builder" / ".tb-swap-phase");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("unrecognized phase marker"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_EQ(read_file("marker_victim"), "R");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder" / ".tb-swap-phase"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackOversizedMarkerIsNotFollowed)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "R" + std::string(200, ' '));
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("unrecognized phase marker"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackMarkerPublishRetriesStaleTemp)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder.old/.tb-swap-phase.tmp", "stale");
+
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackMarkerPublishDoesNotFollowTempSymlink)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    write_file("tmp_victim", "keep");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    fs::create_symlink("../tmp_victim", temp_dir / ".torrent_builder.old" / ".tb-swap-phase.tmp");
+
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_EQ(read_file("tmp_victim"), "keep");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackMarkerPublishRenameFailureThrows)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / ".tb-swap-phase");
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Rollback failed to restore the previous macOS libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackRejectsFifoMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    ASSERT_EQ(std::system(("mkfifo \"" + (temp_dir / ".torrent_builder" / ".tb-swap-phase").string() + "\"").c_str()),
+              0);
+
+    // A FIFO marker must be rejected as unrecognized without blocking on
+    // open; the binary and libraries stay untouched.
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("unrecognized phase marker"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, ResumedRollbackRejectsNonDirectoryBackup)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "R");
+    write_file(".torrent_builder.old", "not a directory");
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Rollback failed to restore the previous macOS libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase"), "R");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackRejectsUnknownMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase", "garbage");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("unrecognized phase marker"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase"), "garbage");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackConsumesCommittedMarker)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "C0000000000000000000000000000000000000000000000000000000000000000");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+    EXPECT_EQ(read_file(".torrent_builder/.tb-swap-phase").substr(0, 1), "C");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackConsumesCommittedMarkerReadonlyLive)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    write_file(".torrent_builder/.tb-swap-phase",
+               "C0000000000000000000000000000000000000000000000000000000000000000");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    struct LiveRestoreGuard
+    {
+        fs::path dir;
+        ~LiveRestoreGuard()
+        {
+            std::error_code ec;
+            fs::permissions(dir, fs::perms::owner_all, fs::perm_options::add, ec);
+        }
+    } live_restore{temp_dir / ".torrent_builder"};
+    LiveRestoreGuard old_restore{temp_dir / ".torrent_builder.old"};
+    fs::permissions(temp_dir / ".torrent_builder", fs::perms::owner_read | fs::perms::owner_exec);
+
+    // C-marker removal (and the completion C publish) fail ERR-only on the
+    // read-only live root; the rollback itself still completes.
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    // Discarding the swapped-in read-only-root set deletes the writable
+    // lib contents but fails WARNING-only on the root, so .old (with its
+    // now-empty lib) remains for the next attempt to retry.
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "new.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, FailsWhenMacosLibrariesCannotBeRestored)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream current_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        current_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    // renamex_np(RENAME_SWAP) happily exchanges a file and a directory, so a
+    // plain-file backup cannot force the swap to fail; a read-only parent
+    // directory makes the swap fail with EACCES instead.
+    fs::permissions(temp_dir, fs::perms::owner_read | fs::perms::owner_exec);
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    fs::permissions(temp_dir, fs::perms::owner_all, fs::perm_options::add);
+    EXPECT_NE(error.find("Rollback failed to restore the previous macOS libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_TRUE(fs::exists(temp_dir / "current_bin.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, FailsWhenOldLibsAreRegularFile)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream current_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        current_lib << "new dylib";
+    }
+    write_file(".torrent_builder.old", "not a directory");
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Rollback failed to restore the previous macOS libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_TRUE(fs::exists(temp_dir / "current_bin.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+    EXPECT_EQ(read_file(".torrent_builder.old"), "not a directory");
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, FailsWhenOldLibsAreRegularFileWithoutLiveLibs)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    write_file(".torrent_builder.old", "not a directory");
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Rollback failed to restore the previous macOS libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_EQ(read_file("current_bin.old"), "old version");
+    EXPECT_EQ(read_file(".torrent_builder.old"), "not a directory");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, FailsWhenOldLibsAreSymlinkToDirWithoutLiveLibs)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / "real_old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / "real_old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    fs::create_symlink("real_old", temp_dir / ".torrent_builder.old");
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Rollback failed to restore the previous macOS libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_EQ(read_file("current_bin.old"), "old version");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder.old"));
+    EXPECT_TRUE(fs::exists(temp_dir / "real_old" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::is_symlink(temp_dir / ".torrent_builder"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, FailsWhenOldLibsAreDanglingSymlinkWithoutLiveLibs)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_symlink("missing_target", temp_dir / ".torrent_builder.old");
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    EXPECT_NE(error.find("Rollback failed to restore the previous macOS libraries"), std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_EQ(read_file("current_bin.old"), "old version");
+    EXPECT_TRUE(fs::is_symlink(temp_dir / ".torrent_builder.old"));
+    EXPECT_FALSE(fs::is_symlink(temp_dir / ".torrent_builder"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RestoresLibsWhenLiveLibsAbsent)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    EXPECT_EQ(Updater::perform_rollback(current), UpdateResult::Success);
+    EXPECT_EQ(read_file("current_bin"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder.old"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, RollbackFailsToRestoreLibsWhenParentReadonly)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+
+    // No live libs: rollback renames the backup into place, and a read-only
+    // parent makes that rename fail before the binary is touched.
+    std::error_code perm_ec;
+    fs::permissions(temp_dir, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace,
+                    perm_ec);
+    ASSERT_FALSE(perm_ec);
+
+    std::string error;
+    try
+    {
+        Updater::perform_rollback(current);
+    }
+    catch (const std::runtime_error &e)
+    {
+        error = e.what();
+    }
+    fs::permissions(temp_dir, fs::perms::owner_all, fs::perm_options::add, perm_ec);
+    EXPECT_NE(error.find("Rollback failed to restore the previous macOS libraries"),
+              std::string::npos) << error;
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_EQ(read_file("current_bin.old"), "old version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, UndoesLibSwapWhenBinaryRenameFails)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder" / "lib");
+    {
+        std::ofstream new_lib(temp_dir / ".torrent_builder" / "lib" / "new.dylib", std::ios::binary);
+        new_lib << "new dylib";
+    }
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    fs::create_directories(temp_dir / "current_bin.rbtmp");
+    {
+        std::ofstream keep(temp_dir / "current_bin.rbtmp" / "keep", std::ios::binary);
+        keep << "blocker";
+    }
+
+    EXPECT_THROW(Updater::perform_rollback(current), std::runtime_error);
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder" / "lib" / "new.dylib"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
+}
+
+TEST_F(PerformRollbackTest, UndoesMovedLibsWhenBinaryRenameFails)
+{
+#ifdef __APPLE__
+    std::string current = (temp_dir / "current_bin").string();
+    write_file("current_bin", "new version");
+    write_file("current_bin.old", "old version");
+    fs::create_directories(temp_dir / ".torrent_builder.old" / "lib");
+    {
+        std::ofstream old_lib(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib", std::ios::binary);
+        old_lib << "old dylib";
+    }
+    fs::create_directories(temp_dir / "current_bin.rbtmp");
+    {
+        std::ofstream keep(temp_dir / "current_bin.rbtmp" / "keep", std::ios::binary);
+        keep << "blocker";
+    }
+
+    EXPECT_THROW(Updater::perform_rollback(current), std::runtime_error);
+    EXPECT_EQ(read_file("current_bin"), "new version");
+    EXPECT_FALSE(fs::exists(temp_dir / ".torrent_builder"));
+    EXPECT_TRUE(fs::exists(temp_dir / ".torrent_builder.old" / "lib" / "old.dylib"));
+#else
+    GTEST_SKIP() << "macOS-only";
+#endif
 }
 
 TEST_F(PerformRollbackTest, FailsWithoutOldFile)
