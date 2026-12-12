@@ -21,6 +21,19 @@ enum class UpdateResult {
 };
 
 /**
+ * @brief Builds the update crash-phase marker content planted in the staged
+ *        macOS library set before it is swapped into place.
+ *
+ * The content is "U" followed by the SHA-256 of the binary current at
+ * staging time and a branch suffix: 's' for the swap branch (a live library
+ * set exists), 'm' for the rename-install branch. Entry reconciliation
+ * compares the embedded hash against the current and previous binaries to
+ * tell whether the crash happened before or after the binary replacement.
+ * Exposed for tests; production publishes it only on macOS.
+ */
+std::string macos_update_phase_marker(const std::string &current_binary_path, bool swap_branch);
+
+/**
  * @brief Information about the latest GitHub release.
  */
 struct UpdateInfo
