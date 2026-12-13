@@ -204,6 +204,10 @@ expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "invalid version"
     "rejects backslash in --version" ${SAFE_ARGS} --version "1.0\\x" --arch ${host_arch})
 expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "unknown argument"
     "unknown argument" ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} --bogus)
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "unknown argument"
+    "rejects a positional argument" ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} extra)
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "unknown argument"
+    "rejects a single-dash argument" ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} -x)
 expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "does not match the host architecture"
     "rejects a cross-arch package"
     ${SAFE_ARGS} --version 1.0.0 --arch ${other_arch})
@@ -282,12 +286,12 @@ dir="$(mktemp -d "${TMPDIR:-/tmp}/tb-verfail.XXXXXXXX")"
 cat > "$dir/torrent_builder" <<'STUB'
 #!/bin/sh
 printf 'torrent_builder 1.0.0\n'
-exit 1
+exit "${TB_VERFAIL_CLI_EXIT:-1}"
 STUB
 cat > "$dir/torrent_builder_gui" <<'STUB'
 #!/bin/sh
 printf 'torrent-builder-gui 1.0.0\n'
-exit 0
+exit "${TB_VERFAIL_GUI_EXIT:-0}"
 STUB
 chmod +x "$dir/torrent_builder" "$dir/torrent_builder_gui"
 printf '%s\n' "$dir"
@@ -315,7 +319,6 @@ if(NOT verfail_out_rc EQUAL 1 OR NOT verfail_err_stripped STREQUAL "")
         "FAIL: rejects a binary exiting nonzero after printing the correct version: expected exit 1 with empty stderr, got ${verfail_out_rc}\n${verfail_out}\n${verfail_err}")
 endif()
 message(STATUS "PASS: rejects a binary exiting nonzero after printing the correct version")
-execute_process(COMMAND "${TEST_BASH}" -c 'rm -rf -- "$1"' _ "${verfail_dir}")
 
 # Architecture cases: a version-correct build tree whose object files report
 # the other architecture, a universal binary, or the other architecture only for
@@ -343,24 +346,34 @@ chmod +x "$dir/torrent_builder" "$dir/torrent_builder_gui"
 mkdir -p "$dir/bin"
 cat > "$dir/bin/file" <<'STUB'
 #!/bin/sh
+brief=0
+for a in "$@"; do
+    if [ "$a" = "-b" ]; then brief=1; fi
+    last="$a"
+done
 fake="${TB_FAKE_ARCH:-amd64}"
-case "$*" in
+case "$last" in
     *torrent_builder_gui*) fake="${TB_FAKE_GUI_ARCH:-$fake}" ;;
 esac
 if [ "$fake" = "universal" ]; then
-    echo "Mach-O universal binary with 2 architectures: [x86_64] [arm64]"
+    desc="Mach-O universal binary with 2 architectures: [x86_64] [arm64]"
 elif [ "$fake" = "macho-amd64" ]; then
-    echo "Mach-O 64-bit executable x86_64"
+    desc="Mach-O 64-bit executable x86_64"
 elif [ "$fake" = "macho-arm64" ]; then
-    echo "Mach-O 64-bit executable arm64"
+    desc="Mach-O 64-bit executable arm64"
 elif [ "$fake" = "pe-arm64" ]; then
-    echo "PE32+ executable (GUI) Aarch64, for MS Windows"
+    desc="PE32+ executable (GUI) Aarch64, for MS Windows"
 elif [ "$fake" = "arm64" ]; then
-    echo "ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV)"
+    desc="ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV)"
 elif [ "$fake" = "unknown" ]; then
-    echo "ELF 64-bit LSB pie executable, RISC-V RVC, version 1 (SYSV)"
+    desc="ELF 64-bit LSB pie executable, RISC-V RVC, version 1 (SYSV)"
 else
-    echo "ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)"
+    desc="ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)"
+fi
+if [ "$brief" = "1" ]; then
+    printf '%s\n' "$desc"
+else
+    printf '%s: %s\n' "$last" "$desc"
 fi
 STUB
 chmod +x "$dir/bin/file"
@@ -457,6 +470,16 @@ EOF
 mkdir -p "$dir/nonexec"
 cp "$dir/torrent_builder" "$dir/torrent_builder_gui" "$dir/nonexec/"
 chmod 0644 "$dir/nonexec/torrent_builder"
+mkdir -p "$dir/${other_arch}path"
+cp "$dir/torrent_builder" "$dir/torrent_builder_gui" "$dir/${other_arch}path/"
+cat > "$dir/run-armpath.sh" <<EOF
+#!/bin/sh
+PATH="$dir/bin:$dir/nofilebin" TB_FAKE_ARCH="$host_arch" TB_FAKE_GUI_ARCH="$host_arch" exec "$script" "\$@"
+EOF
+cat > "$dir/run-verfail-gui.sh" <<EOF
+#!/bin/sh
+PATH="$dir/bin:\$PATH" TB_FAKE_ARCH="$host_arch" TB_FAKE_GUI_ARCH="$host_arch" TB_VERFAIL_CLI_EXIT=0 TB_VERFAIL_GUI_EXIT=1 exec "$script" "\$@"
+EOF
 cat > "$dir/run-nonexec.sh" <<EOF
 #!/bin/sh
 PATH="$dir/bin:$dir/nofilebin" TB_FAKE_ARCH="$host_arch" TB_FAKE_GUI_ARCH="$host_arch" exec "$script" "\$@"
@@ -479,7 +502,7 @@ cat > "$dir/run-cr.sh" <<EOF
 #!/bin/sh
 exec "$script" --version 1.0.0 --arch "$host_arch" --no-build --build-dir "\$(printf 'out\\0151')"
 EOF
-chmod +x "$dir/run.sh" "$dir/run-gui.sh" "$dir/run-universal.sh" "$dir/run-gui-version.sh" "$dir/run-nofile.sh" "$dir/run-pe-arm.sh" "$dir/run-brace.sh" "$dir/run-brace-close.sh" "$dir/run-macho-amd64.sh" "$dir/run-macho-arm64.sh" "$dir/run-mingw64.sh" "$dir/run-unknown-msystem.sh" "$dir/run-unknown-uname.sh" "$dir/run-cli-only.sh" "$dir/run-newline.sh" "$dir/run-cr.sh" "$dir/run-unknown-arch.sh" "$dir/run-unknown-gui-arch.sh" "$dir/run-gui-only.sh" "$dir/run-nonexec.sh" "$dir/run-amd64-uname.sh"
+chmod +x "$dir/run.sh" "$dir/run-gui.sh" "$dir/run-universal.sh" "$dir/run-gui-version.sh" "$dir/run-nofile.sh" "$dir/run-pe-arm.sh" "$dir/run-brace.sh" "$dir/run-brace-close.sh" "$dir/run-macho-amd64.sh" "$dir/run-macho-arm64.sh" "$dir/run-mingw64.sh" "$dir/run-unknown-msystem.sh" "$dir/run-unknown-uname.sh" "$dir/run-cli-only.sh" "$dir/run-newline.sh" "$dir/run-cr.sh" "$dir/run-unknown-arch.sh" "$dir/run-unknown-gui-arch.sh" "$dir/run-gui-only.sh" "$dir/run-nonexec.sh" "$dir/run-amd64-uname.sh" "$dir/run-armpath.sh" "$dir/run-verfail-gui.sh"
 mkdir -p "$dir/nofilebin"
 for tool in bash sh cat chmod cp dirname basename mkdir mktemp rm sed tr grep env ls uname; do
     target="$(type -P "$tool" 2>/dev/null || true)"
@@ -549,6 +572,24 @@ expect_exit_message("${arch_dir}/run-amd64-uname.sh" 1
     "nfpm not found in PATH"
     "accepts an amd64 uname host"
     --version 1.0.0 --arch amd64 --no-build --build-dir "${arch_dir}")
+expect_exit_message("${arch_dir}/run-armpath.sh" 1
+    "nfpm not found in PATH"
+    "accepts a host-arch binary under an opposite-arch build path"
+    --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}/${other_arch}path")
+execute_process(
+    COMMAND "${TEST_BASH}" "${arch_dir}/run-verfail-gui.sh"
+        --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${verfail_dir}"
+    WORKING_DIRECTORY "${workdir}"
+    RESULT_VARIABLE verfail_gui_rc
+    OUTPUT_VARIABLE verfail_gui_out
+    ERROR_VARIABLE verfail_gui_err)
+string(STRIP "${verfail_gui_err}" verfail_gui_err_stripped)
+if(NOT verfail_gui_rc EQUAL 1 OR NOT verfail_gui_err_stripped STREQUAL "")
+    message(FATAL_ERROR
+        "FAIL: rejects the GUI exiting nonzero after printing the correct version: expected exit 1 with empty stderr, got ${verfail_gui_rc}\n${verfail_gui_out}\n${verfail_gui_err}")
+endif()
+message(STATUS "PASS: rejects the GUI exiting nonzero after printing the correct version")
+execute_process(COMMAND "${TEST_BASH}" -c 'rm -rf -- "$1"' _ "${verfail_dir}")
 expect_exit_message("${arch_dir}/run-cli-only.sh" 1
     "expected binary not found: ${arch_dir}/cli-only/torrent_builder_gui"
     "rejects a build tree without the GUI binary"
@@ -641,7 +682,7 @@ out=""
 pkg=""
 while [ $# -gt 0 ]; do
     case "$1" in
-        -f) cp "$2" "$TB_CAPTURE"; shift 2 ;;
+        -f) cfg="$2"; cp "$2" "$TB_CAPTURE"; shift 2 ;;
         -t) out="$2"; shift 2 ;;
         -p) pkg="$2"; shift 2 ;;
         *) shift ;;
@@ -654,6 +695,9 @@ if [ -n "$out" ] && [ -n "$pkg" ]; then
     else
         printf '%s\n' "$pkg" > "$out/package.${pkg}"
     fi
+fi
+if [ "${TB_NFPM_DELETE_BUILD:-0}" = 1 ] && [ "$pkg" = rpm ]; then
+    rm -f "$(dirname "$cfg")/torrent_builder"
 fi
 if [ "${TB_NFPM_FAIL:-0}" = 1 ]; then
     echo "stub nfpm: failing after writing package" >&2
@@ -697,9 +741,9 @@ for fmt in deb rpm; do
         exit 1
     fi
 done
-if ls "$tmp/packager-tmp"/torrent-builder-nfpm.* >/dev/null 2>&1; then
-    echo "FAIL: packager left a torrent-builder-nfpm.* temp dir behind" >&2
-    ls -la "$tmp/packager-tmp" >&2
+if ls "$dist"/.nfpm.* >/dev/null 2>&1; then
+    echo "FAIL: packager left a .nfpm.* staging dir behind in the dist dir" >&2
+    ls -la "$dist" >&2
     exit 1
 fi
 for rendered_dep in \
@@ -754,6 +798,7 @@ for rendered_line in \
   'contents:' \
   'overrides:' \
   '  rpm:' \
+  'platform: linux' \
 ; do
     if ! grep -Fxq -- "$rendered_line" "$tmp/nfpm.yaml"; then
         echo "FAIL: rendered config does not contain line: $rendered_line" >&2
@@ -812,6 +857,16 @@ for binary in torrent_builder torrent_builder_gui; do
         cat "$tmp/nfpm.yaml" >&2
         exit 1
     fi
+    if ! grep -Fxq -- "  - src: '${yaml_path}/${binary}'" "$tmp/nfpm.yaml"; then
+        echo "FAIL: rendered config does not contain the exact src list line for ${binary}" >&2
+        cat "$tmp/nfpm.yaml" >&2
+        exit 1
+    fi
+    if ! grep -A3 -F -- "$expected" "$tmp/nfpm.yaml" | grep -Fxq -- '      mode: 0755'; then
+        echo "FAIL: rendered config does not pair ${binary} with mode 0755" >&2
+        cat "$tmp/nfpm.yaml" >&2
+        exit 1
+    fi
 done
 for pair_src_dst in \
   './packaging/desktop/torrent-builder.desktop|/usr/share/applications/torrent-builder.desktop' \
@@ -839,6 +894,11 @@ for pair_src_dst in \
     pair_dst="${pair_src_dst#*|}"
     if ! grep -A1 -F -- "- src: ${pair_src}" "$tmp/nfpm.yaml" | grep -Fxq -- "$pair_dst"; then
         echo "FAIL: rendered config pairs ${pair_src} with the wrong dst" >&2
+        cat "$tmp/nfpm.yaml" >&2
+        exit 1
+    fi
+    if ! grep -A3 -F -- "- src: ${pair_src}" "$tmp/nfpm.yaml" | grep -Fxq -- '      mode: 0644'; then
+        echo "FAIL: rendered config does not pair ${pair_src} with mode 0644" >&2
         cat "$tmp/nfpm.yaml" >&2
         exit 1
     fi
@@ -970,9 +1030,9 @@ if [ -s "$tmp/nfpm-stripfail.yaml" ]; then
     echo "FAIL: nfpm ran even though strip failed" >&2
     exit 1
 fi
-if ls "$tmp/packager-tmp"/torrent-builder-nfpm.* >/dev/null 2>&1; then
-    echo "FAIL: failing-strip run left a torrent-builder-nfpm.* temp dir behind" >&2
-    ls -la "$tmp/packager-tmp" >&2
+if ls "$tmp/dist-stripfail"/.nfpm.* >/dev/null 2>&1; then
+    echo "FAIL: failing-strip run left a .nfpm.* staging dir behind in the dist dir" >&2
+    ls -la "$tmp/dist-stripfail" >&2 || true
     exit 1
 fi
 
@@ -993,6 +1053,29 @@ if [ -e "$tmp/dist-nfpmfail/torrent_builder_${version}_linux_${arch}.deb" ] || [
     ls -la "$tmp/dist-nfpmfail" >&2 || true
     exit 1
 fi
+
+# Staging failure: the rpm nfpm call deletes the build binary, so the
+# staged raw copy must fail before anything is published.
+if TB_NFPM_DELETE_BUILD=1 PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm-delbuild.yaml" TB_STRIP_CAPTURE="$tmp/strip-delbuild.args" \
+    TB_FAKE_ARCH="$arch" "$script" --version "$version" --arch "$arch" --no-build \
+    --build-dir "$build" --dist-dir "$tmp/dist-delbuild" >"$tmp/delbuild.log" 2>&1; then
+    echo "FAIL: staging-failure run was accepted" >&2
+    cat "$tmp/delbuild.log" >&2
+    exit 1
+fi
+if [ -e "$tmp/dist-delbuild/torrent_builder_${version}_linux_${arch}.deb" ] || [ -e "$tmp/dist-delbuild/torrent_builder_${version}_linux_${arch}.rpm" ] || [ -e "$tmp/dist-delbuild/torrent_builder_${version}_linux_${arch}" ]; then
+    echo "FAIL: packages were published despite the staging failure" >&2
+    ls -la "$tmp/dist-delbuild" >&2 || true
+    exit 1
+fi
+cat > "$build/torrent_builder" <<STUB
+#!/bin/sh
+case "\${1:-}" in
+    --version) printf 'torrent_builder ${cli_version}\r\n' ;;
+    *) exit 1 ;;
+esac
+STUB
+chmod +x "$build/torrent_builder"
 
 mkdir -p "$tmp/bin-cmake"
 cat > "$tmp/bin-cmake/cmake" <<'STUB'
@@ -1072,7 +1155,7 @@ awk '
     cat "$tmp/cmake.args" >&2
     exit 1
 }
-awk -v b="$build" '$0=="-B"{getline; if($0==b) ok=1} END{exit !ok}' "$tmp/cmake.args" || {
+awk -v b="$build" '/^== invocation ==/{inv++} inv==1 && $0=="-B"{getline; if($0==b) ok=1} END{exit !ok}' "$tmp/cmake.args" || {
     echo "FAIL: fake-cmake run did not forward the build dir to configure" >&2
     cat "$tmp/cmake.args" >&2
     exit 1
@@ -1104,6 +1187,39 @@ if TB_CMAKE_FAIL=2 PATH="$tmp/bin-cmake:$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm7.y
     cat "$tmp/build-fail2.log" >&2
     exit 1
 fi
+
+# Defaults case: omitting --build-dir/--dist-dir uses build/ and dist/
+# under the packager root (common.sh cd). Runs against a copied packaging
+# tree under $tmp so it always executes (a real checkout that was just
+# configured always has build/, which would otherwise skip it).
+copy_root="$tmp/defaults-root"
+mkdir -p "$copy_root"
+cp -R "$(dirname "$script")/.." "$copy_root/packaging"
+mkdir -p "$copy_root/build"
+cp "$build/torrent_builder" "$build/torrent_builder_gui" "$copy_root/build/"
+PATH="$tmp/bin-cmake:$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm-defaults.yaml" TB_STRIP_CAPTURE="$tmp/strip-defaults.args" \
+    TB_CMAKE_CAPTURE="$tmp/cmake-defaults.args" TB_FAKE_ARCH="$arch" \
+    "$copy_root/packaging/linux/package.sh" --version "$version" --arch "$arch" >"$tmp/defaults.log" 2>&1 || {
+    echo "FAIL: defaults run failed" >&2
+    cat "$tmp/defaults.log" >&2
+    exit 1
+}
+for asset in \
+    "$copy_root/dist/torrent_builder_${version}_linux_${arch}" \
+    "$copy_root/dist/torrent_builder_${version}_linux_${arch}.deb" \
+    "$copy_root/dist/torrent_builder_${version}_linux_${arch}.rpm"
+do
+    if [ ! -f "$asset" ]; then
+        echo "FAIL: defaults run did not publish $asset" >&2
+        exit 1
+    fi
+done
+awk -v b="build" '$0=="-B"{getline; if($0==b) ok=1} END{exit !ok}' "$tmp/cmake-defaults.args" || {
+    echo "FAIL: defaults run did not configure with -B build" >&2
+    cat "$tmp/cmake-defaults.args" >&2
+    exit 1
+}
+
 ]=])
 # Passed via bash -c, the setup string breaks on Windows process quoting
 # (embedded double quotes); run it from a file instead.
@@ -1179,6 +1295,10 @@ if(DEFINED TEST_VERIFY_SCRIPT)
         "verify rejects an option as the --deb value" --deb --skip-containers)
     expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "unknown argument"
         "verify rejects an unknown argument" --bogus)
+    expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "unknown argument"
+        "verify rejects a positional argument" --deb /tmp/torrent-builder.deb extra)
+    expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "unknown argument"
+        "verify rejects a single-dash argument" --deb /tmp/torrent-builder.deb -x)
     expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "invalid version"
         "verify rejects glob characters in --version" --deb /tmp/torrent-builder.deb --version "1.0.0+*")
     expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "invalid version"

@@ -83,7 +83,7 @@ echo "PASS: desktop entry Exec/Icon/StartupWMClass match the installed names"
 # shipped PNG (void opening downward, legs descending from the shoulders):
 # reverting to the upright-U path was the divergence the PNG exposes.
 svg_file="$script_dir/../icons/torrent-builder.svg"
-if ! grep -qF -- 'M78 135V112C78 92 96 86 128 86C160 86 178 92 178 112V135' "$svg_file"; then
+if ! grep -qF -- 'M64 86V135A14 14 0 0 0 78 149H92V136A36 36 0 0 1 164 136V149H178A14 14 0 0 0 192 135V86A153 153 0 0 0 64 86Z' "$svg_file" || ! grep -qF -- 'fill="#3b82f6"' "$svg_file"; then
     echo "FAIL: scalable icon does not carry the inverted-U magnet path matching the PNG" >&2
     exit 1
 fi
@@ -686,9 +686,9 @@ TB_DEB_ARCH=arm64 TB_DEB_VERSION=1.0.0~rc1 run_verify 0 "accepts matching arm64 
 
 TB_DEB_ARCH=amd64 TB_DEB_VERSION=1.0.0~rc1 EXPECT_MSG="declares architecture 'amd64', expected arm64" run_verify 1 "rejects a mislabeled arm64 deb" --deb "$arm_deb" --version 1.0.0-rc1 --skip-containers
 
-TB_DEB_VERSION=1.0.0~rc1 TB_RPM_ARCH=aarch64 TB_RPM_VERSION=1.0.0~rc1 run_verify 0 "accepts matching arm64 rpm metadata" --deb "$deb" --rpm "$arm_rpm" --version 1.0.0-rc1 --skip-containers
+TB_DEB_VERSION=1.0.0~rc1 TB_DEB_ARCH=arm64 TB_RPM_ARCH=aarch64 TB_RPM_VERSION=1.0.0~rc1 run_verify 0 "accepts matching arm64 rpm metadata" --deb "$deb" --rpm "$arm_rpm" --version 1.0.0-rc1 --skip-containers
 
-TB_DEB_VERSION=1.0.0~rc1 TB_RPM_ARCH=x86_64 TB_RPM_VERSION=1.0.0~rc1 EXPECT_MSG="declares architecture 'x86_64', expected aarch64" run_verify 1 "rejects a mislabeled arm64 rpm" --deb "$deb" --rpm "$arm_rpm" --version 1.0.0-rc1 --skip-containers
+TB_DEB_VERSION=1.0.0~rc1 TB_DEB_ARCH=arm64 TB_RPM_ARCH=x86_64 TB_RPM_VERSION=1.0.0~rc1 EXPECT_MSG="declares architecture 'x86_64', expected aarch64" run_verify 1 "rejects a mislabeled arm64 rpm" --deb "$deb" --rpm "$arm_rpm" --version 1.0.0-rc1 --skip-containers
 
 TB_FAKE_CLI_VERSION=1.0.0-rc1 TB_DEB_VERSION=1.0.0~rc1 TB_RPM_VERSION=1.0.0~rc1 TB_CONTAINER_RPM_VERSION=1.0.0 EXPECT_MSG="RPM declares version '1.0.0', expected 1.0.0~rc1" run_verify 1 "rejects an unmolded rpm version inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0-rc1
 
@@ -722,12 +722,25 @@ TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0 run_ve
 
 cp "$deb" "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb"
 TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0 run_verify 0 "accepts base-form RPM metadata for a build-metadata deb file name in the containers" --deb "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb" --rpm "$rpm"
-TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=9.9.9 EXPECT_MSG="expected 1.0.0+build or 1.0.0" run_verify 1 "rejects lying container RPM metadata for a build-metadata deb file name" --deb "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb" --rpm "$rpm"
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=9.9.9 EXPECT_MSG="expected 1.0.0" run_verify 1 "rejects lying container RPM metadata for a build-metadata deb file name" --deb "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb" --rpm "$rpm"
 
 cp "$deb" "$tmp/torrent_builder_1.0.0+deb_linux_amd64.deb"
 cp "$rpm" "$tmp/torrent_builder_1.0.0+rpm_linux_amd64.rpm"
 TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0+rpm run_verify 0 "prefers the RPM file name over the deb file name in the containers" --deb "$tmp/torrent_builder_1.0.0+deb_linux_amd64.deb" --rpm "$tmp/torrent_builder_1.0.0+rpm_linux_amd64.rpm"
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0+rpm run_verify 0 "accepts differing-suffix RPM metadata against a deb-only name in the containers" --deb "$tmp/torrent_builder_1.0.0+deb_linux_amd64.deb" --rpm "$rpm"
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=2.0.0 EXPECT_MSG="RPM declares version '2.0.0', expected 1.0.0" run_verify 1 "rejects container RPM metadata disagreeing with unnamed-package deb metadata" --deb "$deb" --rpm "$rpm"
 TB_DEB_VERSION=1.0.0+adb run_verify 0 "accepts full-form deb metadata with a differing build suffix on the host" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0+rpm_linux_amd64.rpm" --skip-containers
+TB_DEB_ARCH=arm64 EXPECT_MSG="expected amd64" run_verify 1 "rejects deb metadata disagreeing with the RPM name arch (amd64) on the host" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0_linux_amd64.rpm" --skip-containers
+TB_RPM_ARCH=aarch64 EXPECT_MSG="expected x86_64" run_verify 1 "rejects RPM metadata disagreeing with the deb name arch (amd64) on the host" --deb "$tmp/torrent_builder_1.0.0_linux_amd64.deb" --rpm "$rpm" --skip-containers
+TB_DEB_VERSION=1.0.0+adb TB_RPM_VERSION=1.0.0+rpm run_verify 0 "accepts differing build suffixes for unnamed packages on the host" --deb "$deb" --rpm "$rpm" --skip-containers
+TB_DEB_ARCH=arm64 TB_RPM_ARCH=aarch64 run_verify 0 "accepts matching arm64 metadata for unnamed packages" --deb "$deb" --rpm "$rpm" --skip-containers
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_DEB_VERSION=1.0.0+adb TB_CONTAINER_RPM_VERSION=1.0.0+rpm run_verify 0 "accepts differing build suffixes for unnamed packages in the containers" --deb "$deb" --rpm "$rpm"
+TB_DEB_VERSION="+build" EXPECT_MSG="empty molded base" run_verify 1 "rejects build-metadata-only deb metadata deriving an empty base" --deb "$deb" --rpm "$rpm" --skip-containers
+TB_DEB_VERSION="+build" EXPECT_MSG="empty molded base" run_verify 1 "rejects a build-metadata-only deb name deriving an empty base" --deb "$tmp/torrent_builder_+build_linux_amd64.deb" --rpm "$rpm" --skip-containers
+TB_DEB_VERSION=1.0.0~rc1 TB_RPM_ARCH=aarch64 EXPECT_MSG="expected arm64" run_verify 1 "rejects deb metadata disagreeing with the RPM name arch on the host" --deb "$deb" --rpm "$arm_rpm" --skip-containers
+TB_DEB_VERSION=1.0.0~rc1 TB_DEB_ARCH=arm64 TB_RPM_ARCH=x86_64 EXPECT_MSG="expected aarch64" run_verify 1 "rejects RPM metadata disagreeing with the deb name arch on the host" --deb "$arm_deb" --rpm "$rpm" --skip-containers
+TB_DEB_VERSION=1.0.0 TB_RPM_VERSION=2.0.0 EXPECT_MSG="versions disagree" run_verify 1 "rejects mismatched metadata versions for unnamed packages" --deb "$deb" --rpm "$rpm" --skip-containers
+TB_DEB_ARCH=amd64 TB_RPM_ARCH=aarch64 EXPECT_MSG="architectures disagree" run_verify 1 "rejects mismatched metadata architectures for unnamed packages" --deb "$deb" --rpm "$rpm" --skip-containers
 cp "$deb" "$tmp/torrent_builder_1.0.0+adb_linux_amd64.deb"
 TB_RPM_VERSION=1.0.0+rpm run_verify 0 "accepts full-form RPM metadata with a differing build suffix on the host" --deb "$tmp/torrent_builder_1.0.0+adb_linux_amd64.deb" --rpm "$rpm" --skip-containers
 cp "$deb" "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb"
@@ -752,7 +765,7 @@ if ! grep -qF -- '--platform linux/arm64' "$tmp/docker.args"; then
 fi
 
 : > "$tmp/docker.args"
-TB_DEB_VERSION=1.0.0~rc1 TB_RPM_ARCH=aarch64 TB_RPM_VERSION=1.0.0~rc1 TB_CONTAINER_RPM_ARCH=aarch64 TB_CONTAINER_RPM_VERSION=1.0.0~rc1 run_verify 0 "accepts an unnamed deb with an arm64 rpm in the containers" --deb "$deb" --rpm "$arm_rpm"
+TB_DEB_VERSION=1.0.0~rc1 TB_DEB_VERSION=1.0.0~rc1 TB_DEB_ARCH=arm64 TB_RPM_ARCH=aarch64 TB_RPM_VERSION=1.0.0~rc1 TB_CONTAINER_RPM_ARCH=aarch64 TB_CONTAINER_RPM_VERSION=1.0.0~rc1 run_verify 0 "accepts an unnamed deb with an arm64 rpm in the containers" --deb "$deb" --rpm "$arm_rpm"
 platform_runs="$(grep -cF -- '--platform linux/arm64' "$tmp/docker.args" || true)"
 if [ "$platform_runs" != "2" ]; then
     echo "FAIL: expected --platform linux/arm64 on both container runs via the rpm fallback, saw $platform_runs" >&2
