@@ -148,7 +148,6 @@ DEB_DEPS=(
     'libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10)'
     'libssl3t64 | libssl3'
     'libxcb-cursor0t64 | libxcb-cursor0'
-    'libyaml-cpp0.8'
     'curl'
 )
 RPM_PATHS=(
@@ -172,7 +171,6 @@ RPM_DEPS=(
     'libssl.so.3()(64bit)'
     'libcrypto.so.3()(64bit)'
     'libxcb-cursor.so.0()(64bit)'
-    'libyaml-cpp.so.0.8()(64bit)'
     'curl'
 )
 
@@ -579,7 +577,7 @@ if [ -n "$RPM" ]; then
                 [ "$1" = "$2" ] || { [ -n "${3:-}" ] && [ "$1" = "$3" ]; }
             }
             version_bases_match() {
-                [ -n "$1" ] && [ -n "$2" ] && [ "${1%%+*}" = "$2" ]
+                [ "$1" = "$(printf "%s" "$1" | tr "-" "~")" ] && [ -n "$1" ] && [ -n "$2" ] && [ "${1%%+*}" = "$2" ]
             }
             expected_desc() {
                 if [ -z "$1" ]; then

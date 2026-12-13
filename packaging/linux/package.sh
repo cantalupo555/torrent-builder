@@ -32,7 +32,8 @@ if [ "$DO_BUILD" -eq 1 ]; then
         -DCMAKE_BUILD_TYPE=Release \
         -DTORRENT_BUILDER_VERSION="$VERSION" \
         -DTB_ENABLE_GUI=ON \
-        -DTB_REQUIRE_GUI=ON
+        -DTB_REQUIRE_GUI=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_yaml-cpp=ON
     cmake --build "$BUILD_DIR" --parallel --target torrent_builder torrent_builder_gui
 fi
 
@@ -47,6 +48,26 @@ assert_reports_version "$BUILD_DIR/torrent_builder"
 assert_binary_arch "$BUILD_DIR/torrent_builder"
 assert_binary_arch "$BUILD_DIR/torrent_builder_gui"
 assert_reports_version "$BUILD_DIR/torrent_builder_gui"
+
+# The package metadata declares no yaml-cpp dependency (see nfpm.yaml.in),
+# which is only true for the static FetchContent build package.sh
+# configures above. A --no-build tree configured by plain cmake on a host
+# with system libyaml-cpp-dev links libyaml-cpp.so dynamically and would
+# fail to start on clean installs, so reject it before publishing.
+if ! command -v readelf >/dev/null 2>&1; then
+    echo "error: readelf is required to verify the binaries do not link libyaml-cpp dynamically" >&2
+    exit 1
+fi
+for bin in "$BUILD_DIR/torrent_builder" "$BUILD_DIR/torrent_builder_gui"; do
+    if ! dyn_out="$(readelf -d "$bin" 2>/dev/null)"; then
+        echo "error: failed to inspect $bin with readelf" >&2
+        exit 1
+    fi
+    if printf '%s\n' "$dyn_out" | grep -q 'NEEDED.*libyaml-cpp'; then
+        echo "error: $bin links libyaml-cpp dynamically, but the packages declare no yaml-cpp dependency; rebuild without --no-build (the packager forces the static FetchContent yaml-cpp build)" >&2
+        exit 1
+    fi
+done
 
 if ! command -v nfpm >/dev/null 2>&1; then
     echo "error: nfpm not found in PATH" >&2

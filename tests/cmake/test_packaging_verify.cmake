@@ -40,7 +40,7 @@ cat > "$contents" <<'EOF'
 EOF
 
 cat > "$deps" <<'EOF'
-libc6 (>= 2.39), libstdc++6 (>= 13), libqt6widgets6t64 | libqt6widgets6, libqt6gui6t64 | libqt6gui6, libqt6core6t64 | libqt6core6, libqt6dbus6t64 | libqt6dbus6, libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10), libssl3t64 | libssl3, libxcb-cursor0t64 | libxcb-cursor0, libyaml-cpp0.8, curl
+libc6 (>= 2.39), libstdc++6 (>= 13), libqt6widgets6t64 | libqt6widgets6, libqt6gui6t64 | libqt6gui6, libqt6core6t64 | libqt6core6, libqt6dbus6t64 | libqt6dbus6, libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10), libssl3t64 | libssl3, libxcb-cursor0t64 | libxcb-cursor0, curl
 EOF
 
 cat > "$rpm_deps" <<'EOF'
@@ -55,7 +55,6 @@ rb_libtorrent >= 2.0.10
 libssl.so.3()(64bit)
 libcrypto.so.3()(64bit)
 libxcb-cursor.so.0()(64bit)
-libyaml-cpp.so.0.8()(64bit)
 curl
 EOF
 
@@ -154,7 +153,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         '--platform '*) echo "stub docker: combined --platform argument" >&2; exit 1 ;;
         -e) envs+=("$2"); shift 2 ;;
-        bash) shift; [ "${1:-}" = "-c" ] && shift; container_script="${1:-}"; shift ;;
+        bash) shift; if [ "${1:-}" != "-c" ]; then echo "stub docker: expected bash -c, got: $*" >&2; exit 1; fi; shift; container_script="${1:-}"; shift ;;
         *) image="$1"; shift ;;
     esac
 done
@@ -387,10 +386,6 @@ sed 's/, curl$/, libcurl4t64/' "$deps" > "$tmp/deps-substring"
 TB_DEPS="$tmp/deps-substring" EXPECT_MSG="dependency 'curl' missing from" \
     run_verify 1 "does not accept libcurl as curl" --deb "$deb" --skip-containers
 
-sed 's/, libyaml-cpp0\.8, curl$/, curl/' "$deps" > "$tmp/deps-missing-yaml"
-TB_DEPS="$tmp/deps-missing-yaml" EXPECT_MSG="dependency 'libyaml-cpp0.8' missing from" \
-    run_verify 1 "rejects a missing libyaml-cpp0.8 dependency" --deb "$deb" --skip-containers
-
 sed 's/libqt6widgets6t64 | libqt6widgets6, //' "$deps" > "$tmp/deps-missing-qtwidgets"
 TB_DEPS="$tmp/deps-missing-qtwidgets" EXPECT_MSG="dependency 'libqt6widgets6t64 | libqt6widgets6' missing from" \
     run_verify 1 "rejects a deb without the QtWidgets dependency" --deb "$deb" --skip-containers
@@ -410,10 +405,6 @@ TB_DEPS="$tmp/deps-missing-ssl" EXPECT_MSG="dependency 'libssl3t64 | libssl3' mi
 grep -v 'usr/share/doc/torrent-builder/copyright' "$contents" > "$tmp/contents-missing-copyright"
 TB_CONTENTS="$tmp/contents-missing-copyright" EXPECT_MSG="missing from" \
     run_verify 1 "rejects a missing copyright file in the deb" --deb "$deb" --skip-containers
-
-grep -vxF 'libyaml-cpp.so.0.8()(64bit)' "$rpm_deps" > "$tmp/rpm-deps-missing-yaml"
-TB_RPM_DEPS="$tmp/rpm-deps-missing-yaml" EXPECT_MSG="dependency 'libyaml-cpp.so.0.8()(64bit)' missing from" \
-    run_verify 1 "rejects a missing libyaml-cpp RPM dependency" --deb "$deb" --rpm "$rpm" --skip-containers
 
 grep -v 'libcrypto.so.3' "$rpm_deps" > "$tmp/rpm-deps-missing"
 TB_RPM_DEPS="$tmp/rpm-deps-missing" EXPECT_MSG="dependency 'libcrypto.so.3()(64bit)' missing from" \
@@ -1017,14 +1008,18 @@ TB_CONTAINER_RPM_DEPS="$tmp/rpm-deps-missing-qtdbus" EXPECT_MSG="dependency 'lib
     run_verify 1 "rejects an RPM without the QtDBus SONAME inside the Fedora container" \
     --deb "$deb" --rpm "$rpm" --version 1.0.0
 
-TB_FAKE_CLI_VERSION=9.9.9 EXPECT_MSG="expected 1.0.0" run_verify 1 \
+TB_FAKE_CLI_VERSION=9.9.9 TB_FAKE_GUI_VERSION=1.0.0 EXPECT_MSG="expected 1.0.0" run_verify 1 \
     "rejects a version mismatch inside the Ubuntu container" --deb "$deb" --version 1.0.0
 
-TB_FAKE_CLI_VERSION=1.0.0 TB_FEDORA_CLI_VERSION=9.9.9 EXPECT_MSG="expected 1.0.0" run_verify 1 \
+TB_FAKE_CLI_VERSION=1.0.0 TB_FEDORA_CLI_VERSION=9.9.9 TB_FEDORA_GUI_VERSION=1.0.0 EXPECT_MSG="expected 1.0.0" run_verify 1 \
     "rejects a version mismatch inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
 
-TB_FAKE_CLI_VERSION=11.0.0 EXPECT_MSG="expected 1.0.0" run_verify 1 "rejects a container CLI version sharing the expected suffix" --deb "$deb" --version 1.0.0
-TB_FEDORA_CLI_VERSION=11.0.0 EXPECT_MSG="expected 1.0.0" run_verify 1 "rejects a Fedora container CLI version sharing the expected suffix" --deb "$deb" --rpm "$rpm" --version 1.0.0
+TB_FAKE_CLI_VERSION=11.0.0 TB_FAKE_GUI_VERSION=1.0.0 EXPECT_MSG="expected 1.0.0" run_verify 1 "rejects a container CLI version sharing the expected suffix" --deb "$deb" --version 1.0.0
+TB_FEDORA_CLI_VERSION=11.0.0 TB_FEDORA_GUI_VERSION=1.0.0 EXPECT_MSG="expected 1.0.0" run_verify 1 "rejects a Fedora container CLI version sharing the expected suffix" --deb "$deb" --rpm "$rpm" --version 1.0.0
+
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0+build-1 EXPECT_MSG="expected 1.0.0" run_verify 1 "rejects unmolded Fedora RPM metadata on an rpm-less host" --deb "$deb" --rpm "$rpm"
+HOME= TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0 run_verify 0 "accepts molded Fedora RPM metadata with an empty HOME" --deb "$deb" --rpm "$rpm"
+HOME=-x TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0+build-1 EXPECT_MSG="expected 1.0.0" run_verify 1 "rejects unmolded Fedora RPM metadata with a dash-led HOME" --deb "$deb" --rpm "$rpm"
 
 TB_FAKE_GUI_VERSION=9.9.9 EXPECT_MSG="installed GUI reports 'torrent-builder-gui 9.9.9', expected 1.0.0" run_verify 1 "rejects a stale GUI version inside the Ubuntu container" --deb "$deb" --version 1.0.0
 TB_FEDORA_GUI_VERSION=9.9.9 EXPECT_MSG="installed GUI reports 'torrent-builder-gui 9.9.9', expected 1.0.0" run_verify 1 "rejects a stale GUI version inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
