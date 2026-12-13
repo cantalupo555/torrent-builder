@@ -491,6 +491,10 @@ grep -vxF 'libssl.so.3()(64bit)' "$rpm_deps" > "$tmp/rpm-deps-missing-ssl"
 TB_RPM_DEPS="$tmp/rpm-deps-missing-ssl" EXPECT_MSG="dependency 'libssl.so.3()(64bit)' missing from" \
     run_verify 1 "rejects an RPM without the libssl SONAME" --deb "$deb" --rpm "$rpm" --skip-containers
 
+grep -vxF 'libQt6DBus.so.6()(64bit)' "$rpm_deps" > "$tmp/rpm-deps-missing-qtdbus"
+TB_RPM_DEPS="$tmp/rpm-deps-missing-qtdbus" EXPECT_MSG="dependency 'libQt6DBus.so.6()(64bit)' missing from" \
+    run_verify 1 "rejects an RPM without the QtDBus SONAME" --deb "$deb" --rpm "$rpm" --skip-containers
+
 grep -vxF 'libxcb-cursor.so.0()(64bit)' "$rpm_deps" > "$tmp/rpm-deps-missing-xcb"
 TB_RPM_DEPS="$tmp/rpm-deps-missing-xcb" EXPECT_MSG="dependency 'libxcb-cursor.so.0()(64bit)' missing from" \
     run_verify 1 "rejects an RPM without the libxcb-cursor SONAME" --deb "$deb" --rpm "$rpm" --skip-containers
@@ -537,6 +541,12 @@ TB_RPM_FILES="$tmp/rpm-files-groupx" EXPECT_MSG="not owner-executable" run_verif
 
 sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rw-r--r-x \1|' "$rpm_files" > "$tmp/rpm-files-otherx"
 TB_RPM_FILES="$tmp/rpm-files-otherx" EXPECT_MSG="not owner-executable" run_verify 1 "rejects an other-only executable CLI in the RPM" --deb "$deb" --rpm "$rpm" --skip-containers
+
+sed 's|^-rwxr-xr-x \(.*\./usr/bin/torrent_builder$\)|lrwxrwxrwx \1|' "$contents" > "$tmp/contents-symlink-cli"
+TB_CONTENTS="$tmp/contents-symlink-cli" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a symlink CLI in the deb" --deb "$deb" --skip-containers
+
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|lrwxrwxrwx \1|' "$rpm_files" > "$tmp/rpm-files-symlink-cli"
+TB_RPM_FILES="$tmp/rpm-files-symlink-cli" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a symlink CLI in the RPM" --deb "$deb" --rpm "$rpm" --skip-containers
 
 cp "$deb" "$tmp/torrent_builder_1.0.0_linux_amd64.deb"
 cp "$rpm" "$tmp/torrent_builder_2.0.0_linux_amd64.rpm"
@@ -727,12 +737,28 @@ TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=9.9.9 EXPECT
 cp "$deb" "$tmp/torrent_builder_1.0.0+deb_linux_amd64.deb"
 cp "$rpm" "$tmp/torrent_builder_1.0.0+rpm_linux_amd64.rpm"
 TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0+rpm run_verify 0 "prefers the RPM file name over the deb file name in the containers" --deb "$tmp/torrent_builder_1.0.0+deb_linux_amd64.deb" --rpm "$tmp/torrent_builder_1.0.0+rpm_linux_amd64.rpm"
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_DEB_VERSION=1.0.0+build TB_FAKE_CLI_VERSION=1.0.0+build TB_CONTAINER_RPM_VERSION=1.0.0+build EXPECT_MSG="from its file name" run_verify 1 "rejects container metadata matching --version but not the RPM file name" --deb "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb" --rpm "$tmp/torrent_builder_1.0.0+rpm_linux_amd64.rpm" --version 1.0.0+build
 TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0+rpm run_verify 0 "accepts differing-suffix RPM metadata against a deb-only name in the containers" --deb "$tmp/torrent_builder_1.0.0+deb_linux_amd64.deb" --rpm "$rpm"
 TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=2.0.0 EXPECT_MSG="RPM declares version '2.0.0', expected 1.0.0" run_verify 1 "rejects container RPM metadata disagreeing with unnamed-package deb metadata" --deb "$deb" --rpm "$rpm"
 TB_DEB_VERSION=1.0.0+adb run_verify 0 "accepts full-form deb metadata with a differing build suffix on the host" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0+rpm_linux_amd64.rpm" --skip-containers
 TB_DEB_ARCH=arm64 EXPECT_MSG="expected amd64" run_verify 1 "rejects deb metadata disagreeing with the RPM name arch (amd64) on the host" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0_linux_amd64.rpm" --skip-containers
 TB_RPM_ARCH=aarch64 EXPECT_MSG="expected x86_64" run_verify 1 "rejects RPM metadata disagreeing with the deb name arch (amd64) on the host" --deb "$tmp/torrent_builder_1.0.0_linux_amd64.deb" --rpm "$rpm" --skip-containers
 TB_DEB_VERSION=1.0.0+adb TB_RPM_VERSION=1.0.0+rpm run_verify 0 "accepts differing build suffixes for unnamed packages on the host" --deb "$deb" --rpm "$rpm" --skip-containers
+TB_DEB_VERSION=1.0.0-rc1 EXPECT_MSG="from its file name" run_verify 1 "rejects unmolded deb metadata against an RPM name on the host" --deb "$deb" --rpm "$named_rpm" --skip-containers
+TB_RPM_VERSION=1.0.0-rc1 EXPECT_MSG="from its file name" run_verify 1 "rejects unmolded RPM metadata against a deb name on the host" --deb "$named_deb" --rpm "$rpm" --skip-containers
+TB_DEB_VERSION=1.0.0-rc1 TB_RPM_VERSION=1.0.0~rc1 EXPECT_MSG="from its file name" run_verify 1 "rejects unmolded deb metadata against a molded RPM name and metadata" --deb "$deb" --rpm "$named_rpm" --skip-containers
+TB_DEB_VERSION=1.0.0~rc1 TB_RPM_VERSION=1.0.0-rc1 EXPECT_MSG="from its file name" run_verify 1 "rejects unmolded RPM metadata against a molded deb name and metadata" --deb "$named_deb" --rpm "$rpm" --skip-containers
+TB_DEB_VERSION="+build" TB_RPM_VERSION="+build" run_verify 0 "accepts build-only metadata for unnamed packages with --version" --deb "$deb" --rpm "$rpm" --version +build --skip-containers
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_DEB_ARCH=arm64 TB_CONTAINER_RPM_ARCH=x86_64 EXPECT_MSG="expected aarch64" run_verify 1 "rejects container RPM architecture disagreeing with unnamed arm64 deb metadata" --deb "$deb" --rpm "$rpm"
+TB_DEB_VERSION="+build" EXPECT_MSG="empty molded base" run_verify 1 "rejects build-metadata-only deb metadata deriving an empty base" --deb "$deb" --rpm "$rpm" --skip-containers
+TB_DEB_VERSION="+build" EXPECT_MSG="empty molded base" run_verify 1 "rejects a build-metadata-only deb name deriving an empty base" --deb "$tmp/torrent_builder_+build_linux_amd64.deb" --rpm "$rpm" --skip-containers
+cp "$rpm" "$tmp/torrent_builder_+build_linux_amd64.rpm"
+TB_DEB_VERSION="+build" TB_RPM_VERSION="+build" EXPECT_MSG="from its file name" run_verify 1 "rejects build-metadata-only RPM name and metadata on the host" --deb "$deb" --rpm "$tmp/torrent_builder_+build_linux_amd64.rpm" --skip-containers
+TB_DEB_VERSION=1.0.0 TB_RPM_VERSION=1.0.0 TB_DEB_ARCH=amd64 TB_RPM_ARCH=aarch64 EXPECT_MSG="architectures disagree" run_verify 1 "rejects mismatched metadata architectures for unnamed packages with --version" --deb "$deb" --rpm "$rpm" --version 1.0.0 --skip-containers
+TB_DEB_VERSION=1.0.0~rc1 TB_RPM_VERSION=1.0.0-rc1 EXPECT_MSG="unmolded version" run_verify 1 "rejects unmolded RPM metadata for unnamed packages on the host" --deb "$deb" --rpm "$rpm" --skip-containers
+TB_DEB_ARCH=riscv64 EXPECT_MSG="unsupported architecture" run_verify 1 "rejects an unsupported deb architecture for generic names" --deb "$deb" --skip-containers
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_DEB_VERSION=1.0.0-rc1 TB_CONTAINER_RPM_VERSION=1.0.0~rc1 EXPECT_MSG="unmolded version" run_verify 1 "rejects unmolded deb metadata deriving the container expectation" --deb "$deb" --rpm "$rpm"
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_DEB_ARCH=amd64 TB_CONTAINER_RPM_ARCH=aarch64 EXPECT_MSG="expected x86_64" run_verify 1 "rejects container RPM architecture disagreeing with unnamed deb metadata" --deb "$deb" --rpm "$rpm"
 TB_DEB_ARCH=arm64 TB_RPM_ARCH=aarch64 run_verify 0 "accepts matching arm64 metadata for unnamed packages" --deb "$deb" --rpm "$rpm" --skip-containers
 TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_DEB_VERSION=1.0.0+adb TB_CONTAINER_RPM_VERSION=1.0.0+rpm run_verify 0 "accepts differing build suffixes for unnamed packages in the containers" --deb "$deb" --rpm "$rpm"
 TB_DEB_VERSION="+build" EXPECT_MSG="empty molded base" run_verify 1 "rejects build-metadata-only deb metadata deriving an empty base" --deb "$deb" --rpm "$rpm" --skip-containers
@@ -983,6 +1009,13 @@ TB_CONTAINER_RPM_FILES="$tmp/rpm-files-ownerx-both" run_verify 0 "accepts owner-
 
 sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rw-r--r-x \1|' "$rpm_files" > "$tmp/rpm-files-otherx-cli"
 TB_CONTAINER_RPM_FILES="$tmp/rpm-files-otherx-cli" EXPECT_MSG="not owner-executable" run_verify 1 "rejects an other-only executable CLI in the RPM inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
+
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|lrwxrwxrwx \1|' "$rpm_files" > "$tmp/rpm-files-symlink-cli"
+TB_CONTAINER_RPM_FILES="$tmp/rpm-files-symlink-cli" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a symlink CLI in the RPM inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
+
+TB_CONTAINER_RPM_DEPS="$tmp/rpm-deps-missing-qtdbus" EXPECT_MSG="dependency 'libQt6DBus.so.6()(64bit)' missing from RPM" \
+    run_verify 1 "rejects an RPM without the QtDBus SONAME inside the Fedora container" \
+    --deb "$deb" --rpm "$rpm" --version 1.0.0
 
 TB_FAKE_CLI_VERSION=9.9.9 EXPECT_MSG="expected 1.0.0" run_verify 1 \
     "rejects a version mismatch inside the Ubuntu container" --deb "$deb" --version 1.0.0

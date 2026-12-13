@@ -102,6 +102,7 @@ version_matches() {
 # full-form metadata version with a different suffix still agrees.
 version_bases_match() {
     local base
+    [ "$1" = "$(molded_version "$1")" ] || return 1
     base="$(molded_base_version "$1")"
     [ -n "$base" ] && [ "$base" = "$(molded_base_version "$2")" ]
 }
@@ -321,6 +322,10 @@ if [ -z "${EXPECTED_PACKAGE_VERSION:-}" ] && [ -z "${EXPECTED_PACKAGE_BASE_VERSI
     if [ -z "$DEB_VERSION" ]; then
         DEB_VERSION="$(dpkg-deb -f "$DEB" Version)"
     fi
+    if [ "$DEB_VERSION" != "$(molded_version "$DEB_VERSION")" ]; then
+        echo "error: $DEB declares unmolded version '$DEB_VERSION'" >&2
+        exit 1
+    fi
     EXPECTED_PACKAGE_BASE_VERSION="$(molded_base_version "$DEB_VERSION")"
     if [ -z "$EXPECTED_PACKAGE_BASE_VERSION" ]; then
         echo "error: $DEB declares version '$DEB_VERSION' with an empty molded base" >&2
@@ -371,6 +376,27 @@ fi
 DOCKER_PLATFORM_FLAG=""
 if [ -n "$EXPECTED_ASSET_ARCH" ]; then
     DOCKER_PLATFORM_FLAG="--platform linux/$EXPECTED_ASSET_ARCH"
+fi
+
+# When neither file name carries an architecture, the deb metadata is the
+# only arch reference: validate it against the supported set and derive
+# the RPM architecture expectation the Fedora container compares against,
+# so an rpm-less host does not pass an empty TB_EXPECTED_ARCH that skips
+# the compare. --platform stays filename-driven (computed above), so
+# generic names still pass no platform token to docker.
+RPM_ARCH_CONTAINER_EXPECTED="$RPM_ARCH_EXPECTED"
+if [ -z "$DEB_ARCH_EXPECTED" ] && [ -z "$RPM_ARCH_EXPECTED" ]; then
+    if [ -z "${DEB_ARCH:-}" ]; then
+        DEB_ARCH="$(dpkg-deb -f "$DEB" Architecture)"
+    fi
+    case "$DEB_ARCH" in
+        amd64) RPM_ARCH_CONTAINER_EXPECTED=x86_64 ;;
+        arm64) RPM_ARCH_CONTAINER_EXPECTED=aarch64 ;;
+        *)
+            echo "error: $DEB declares unsupported architecture '$DEB_ARCH' (expected amd64 or arm64)" >&2
+            exit 1
+            ;;
+    esac
 fi
 
 CONTENTS="$(dpkg-deb -c "$DEB")"
@@ -443,15 +469,22 @@ if [ -n "$RPM" ]; then
                 exit 1
             fi
         fi
-        # Both names generic and no --version: the metadata of the two
-        # packages must still agree with each other.
-        if [ -z "$VERSION" ] && [ -z "$DEB_VERSION_IN_NAME" ] && [ -z "$RPM_VERSION_IN_NAME" ]; then
+        # Both names generic: the metadata of the two packages must still
+        # agree with each other (versions only when no --version reference
+        # exists; architectures always, since no filename supplies one).
+        if [ -z "$DEB_VERSION_IN_NAME" ] && [ -z "$RPM_VERSION_IN_NAME" ]; then
             if [ -z "${DEB_ARCH:-}" ]; then
                 DEB_ARCH="$(dpkg-deb -f "$DEB" Architecture)"
             fi
-            if ! version_bases_match "$DEB_VERSION" "$RPM_VERSION"; then
-                echo "error: deb and rpm metadata versions disagree: deb '$DEB_VERSION' vs rpm '$RPM_VERSION'" >&2
-                exit 1
+            if [ -z "$VERSION" ]; then
+                if [ "$RPM_VERSION" != "$(molded_version "$RPM_VERSION")" ]; then
+                    echo "error: $RPM declares unmolded version '$RPM_VERSION'" >&2
+                    exit 1
+                fi
+                if ! version_bases_match "$DEB_VERSION" "$RPM_VERSION"; then
+                    echo "error: deb and rpm metadata versions disagree: deb '$DEB_VERSION' vs rpm '$RPM_VERSION'" >&2
+                    exit 1
+                fi
             fi
             case "${DEB_ARCH:-}/$RPM_ARCH" in
                 amd64/x86_64|arm64/aarch64) ;;
@@ -537,7 +570,7 @@ if [ -n "$RPM" ]; then
         -e TB_EXPECTED_PACKAGE_BASE_VERSION="${EXPECTED_PACKAGE_BASE_VERSION:-}" \
         -e TB_EXPECTED_RPM_NAME_VERSION="${EXPECTED_RPM_NAME_VERSION:-}" \
         -e TB_EXPECTED_RPM_NAME_BASE_VERSION="${EXPECTED_RPM_NAME_BASE_VERSION:-}" \
-        -e TB_EXPECTED_ARCH="$RPM_ARCH_EXPECTED" \
+        -e TB_EXPECTED_ARCH="$RPM_ARCH_CONTAINER_EXPECTED" \
         -e TB_RPM_DEPS="$RPM_DEP_LIST" \
         -e TB_RPM_PATHS="$RPM_PATH_LIST" \
         fedora:44 bash -c '
