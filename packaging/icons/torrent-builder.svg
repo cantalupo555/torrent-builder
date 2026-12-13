@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Torrent Builder">
+  <rect width="256" height="256" rx="56" fill="#0f172a"/>
+  <path d="M64 86V135A14 14 0 0 0 78 149H92V136A36 36 0 0 1 164 136V149H178A14 14 0 0 0 192 135V86A153 153 0 0 0 64 86Z" fill="#3b82f6"/>
+  <rect x="64" y="56" width="28" height="30" rx="4" fill="#ef4444"/>
+  <rect x="164" y="56" width="28" height="30" rx="4" fill="#ef4444"/>
+</svg>
