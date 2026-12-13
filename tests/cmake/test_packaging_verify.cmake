@@ -386,6 +386,18 @@ grep -v 'libcrypto.so.3' "$rpm_deps" > "$tmp/rpm-deps-missing"
 TB_RPM_DEPS="$tmp/rpm-deps-missing" EXPECT_MSG="dependency 'libcrypto.so.3()(64bit)' missing from" \
     run_verify 1 "rejects a missing RPM dependency" --deb "$deb" --rpm "$rpm" --skip-containers
 
+grep -v 'torrent-builder.desktop' "$rpm_files" > "$tmp/rpm-files-missing-desktop"
+TB_RPM_FILES="$tmp/rpm-files-missing-desktop" EXPECT_MSG="/usr/share/applications/torrent-builder.desktop missing from" \
+    run_verify 1 "rejects a missing desktop entry in the RPM" --deb "$deb" --rpm "$rpm" --skip-containers
+
+grep -vxF 'libQt6Widgets.so.6()(64bit)' "$rpm_deps" > "$tmp/rpm-deps-missing-qtwidgets"
+TB_RPM_DEPS="$tmp/rpm-deps-missing-qtwidgets" EXPECT_MSG="dependency 'libQt6Widgets.so.6()(64bit)' missing from" \
+    run_verify 1 "rejects an RPM without the QtWidgets SONAME" --deb "$deb" --rpm "$rpm" --skip-containers
+
+grep -vxF 'libtorrent-rasterbar.so.2.0()(64bit)' "$rpm_deps" > "$tmp/rpm-deps-missing-torrrent-soname"
+TB_RPM_DEPS="$tmp/rpm-deps-missing-torrrent-soname" EXPECT_MSG="dependency 'libtorrent-rasterbar.so.2.0()(64bit)' missing from" \
+    run_verify 1 "rejects an RPM without the libtorrent SONAME" --deb "$deb" --rpm "$rpm" --skip-containers
+
 sed 's/^rb_libtorrent >= 2.0.10$/rb_libtorrent/' "$rpm_deps" > "$tmp/rpm-deps-unversioned"
 TB_RPM_DEPS="$tmp/rpm-deps-unversioned" EXPECT_MSG="dependency 'rb_libtorrent >= 2.0.10' missing from" \
     run_verify 1 "rejects an unversioned libtorrent requirement" --deb "$deb" --rpm "$rpm" --skip-containers
@@ -454,6 +466,12 @@ TB_RPM_FILES="$tmp/rpm-files-nonexec-gui" EXPECT_MSG="not owner-executable" run_
 
 sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rwx------ \1|' "$rpm_files" > "$tmp/rpm-files-ownerx"
 TB_RPM_FILES="$tmp/rpm-files-ownerx" run_verify 0 "accepts an owner-only executable CLI in the RPM" --deb "$deb" --rpm "$rpm" --skip-containers
+
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rw---x--- \1|' "$rpm_files" > "$tmp/rpm-files-groupx"
+TB_RPM_FILES="$tmp/rpm-files-groupx" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a group-only executable CLI in the RPM" --deb "$deb" --rpm "$rpm" --skip-containers
+
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rw-r--r-x \1|' "$rpm_files" > "$tmp/rpm-files-otherx"
+TB_RPM_FILES="$tmp/rpm-files-otherx" EXPECT_MSG="not owner-executable" run_verify 1 "rejects an other-only executable CLI in the RPM" --deb "$deb" --rpm "$rpm" --skip-containers
 
 cp "$deb" "$tmp/torrent_builder_1.0.0_linux_amd64.deb"
 cp "$rpm" "$tmp/torrent_builder_2.0.0_linux_amd64.rpm"
@@ -791,19 +809,20 @@ if [ "$xvfb_runs" -ne 2 ]; then
     exit 1
 fi
 awk '
-  /^apt-get / && !apt { apt=NR }
+  /^apt-get update/ && !upd { upd=NR }
+  /^apt-get install/ && !inst { inst=NR }
   /^dnf / && !dnf { dnf=NR }
   /^gui --smoke-test$/ { if (!smoke1) smoke1=NR; else if (!smoke2) smoke2=NR }
   /^gui-version$/ { if (!gv1) gv1=NR; else if (!gv2) gv2=NR }
   /^cli-version$/ { if (!cli1) cli1=NR; else if (!cli2) cli2=NR }
-  END { exit !(apt && smoke1 && gv1 && cli1 && dnf && smoke2 && gv2 && cli2 && apt<smoke1 && smoke1<cli1 && cli1<gv1 && cli1<dnf && dnf<smoke2 && smoke2<cli2 && cli2<gv2) }' "$tmp/order.args" || {
+  END { exit !(upd && inst && smoke1 && gv1 && cli1 && dnf && smoke2 && gv2 && cli2 && upd<inst && inst<smoke1 && smoke1<cli1 && cli1<gv1 && cli1<dnf && dnf<smoke2 && smoke2<cli2 && cli2<gv2) }' "$tmp/order.args" || {
     echo "FAIL: container install/smoke/version order is wrong" >&2
     cat "$tmp/order.args" >&2
     exit 1
 }
 deb_mount="$(cd "$(dirname "$deb")" && pwd)/$(basename "$deb")"
 rpm_mount="$(cd "$(dirname "$rpm")" && pwd)/$(basename "$rpm")"
-for docker_expected in 'ubuntu:24.04' 'fedora:44' "-v $deb_mount:/tmp/torrent-builder.deb:ro" "-v $rpm_mount:/tmp/torrent-builder.rpm:ro"; do
+for docker_expected in 'ubuntu:24.04' 'fedora:44' '-e DEBIAN_FRONTEND=noninteractive' "-v $deb_mount:/tmp/torrent-builder.deb:ro" "-v $rpm_mount:/tmp/torrent-builder.rpm:ro"; do
     if ! grep -qF -- "$docker_expected" "$tmp/docker.args"; then
         echo "FAIL: docker.args is missing: $docker_expected" >&2
         cat "$tmp/docker.args" >&2
@@ -828,6 +847,12 @@ TB_CONTAINER_RPM_FILES="$tmp/rpm-files-nonexec-cli" EXPECT_MSG="not owner-execut
 
 sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder_gui$\)|-rw-r--r-- \1|' "$rpm_files" > "$tmp/rpm-files-nonexec-gui-cli"
 TB_CONTAINER_RPM_FILES="$tmp/rpm-files-nonexec-gui-cli" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a non-executable GUI in the RPM inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
+
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rw---x--- \1|' "$rpm_files" > "$tmp/rpm-files-groupx-cli"
+TB_CONTAINER_RPM_FILES="$tmp/rpm-files-groupx-cli" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a group-only executable CLI in the RPM inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
+
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rw-r--r-x \1|' "$rpm_files" > "$tmp/rpm-files-otherx-cli"
+TB_CONTAINER_RPM_FILES="$tmp/rpm-files-otherx-cli" EXPECT_MSG="not owner-executable" run_verify 1 "rejects an other-only executable CLI in the RPM inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
 
 TB_FAKE_CLI_VERSION=9.9.9 EXPECT_MSG="expected 1.0.0" run_verify 1 \
     "rejects a version mismatch inside the Ubuntu container" --deb "$deb" --version 1.0.0

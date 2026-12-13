@@ -48,6 +48,57 @@ function(expect_exit expected description)
     expect_exit_for("${TEST_PACKAGING_SCRIPT}" ${expected} "${description}" ${ARGN})
 endfunction()
 
+# Parser errors print the usage text to stderr; pin both the message and
+# the usage block so dropping a usage call in a branch cannot pass on the
+# exit code and first line alone.
+function(expect_parser_error script expected pattern description)
+    execute_process(
+        COMMAND "${TEST_BASH}" "${script}" ${ARGN}
+        WORKING_DIRECTORY "${workdir}"
+        RESULT_VARIABLE rc
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err
+    )
+    if(NOT rc EQUAL expected)
+        message(FATAL_ERROR
+            "FAIL: ${description}: expected exit ${expected}, got ${rc}\n${out}\n${err}")
+    endif()
+    if(NOT err MATCHES "${pattern}")
+        message(FATAL_ERROR
+            "FAIL: ${description}: stderr does not match '${pattern}'\n${out}\n${err}")
+    endif()
+    if(NOT err MATCHES "Usage:")
+        message(FATAL_ERROR
+            "FAIL: ${description}: stderr does not contain Usage text\n${out}\n${err}")
+    endif()
+    message(STATUS "PASS: ${description}")
+endfunction()
+
+# Like expect_usage, but also pins a required substring of the usage text
+# (an option line), so reducing usage() to a bare header cannot pass.
+function(expect_usage_contains script description substring)
+    execute_process(
+        COMMAND "${TEST_BASH}" "${script}" --help
+        WORKING_DIRECTORY "${workdir}"
+        RESULT_VARIABLE rc
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err
+    )
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR
+            "FAIL: ${description}: expected exit 0, got ${rc}\n${out}\n${err}")
+    endif()
+    if(NOT out MATCHES "Usage:")
+        message(FATAL_ERROR
+            "FAIL: ${description}: stdout does not contain Usage text\n${out}\n${err}")
+    endif()
+    if(NOT out MATCHES "${substring}")
+        message(FATAL_ERROR
+            "FAIL: ${description}: stdout does not contain '${substring}'\n${out}\n${err}")
+    endif()
+    message(STATUS "PASS: ${description}")
+endfunction()
+
 # Like expect_exit_for, but also pins the usage text on stdout so dropping the
 # usage call (or the -h alternative) cannot pass on exit code alone.
 function(expect_usage script description)
@@ -113,24 +164,29 @@ expect_exit(0 "help exits 0" --help)
 expect_exit(0 "short help exits 0" -h)
 expect_usage("${TEST_PACKAGING_SCRIPT}" "package --help prints usage" --help)
 expect_usage("${TEST_PACKAGING_SCRIPT}" "package -h prints usage" -h)
-expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "are required"
+expect_usage_contains("${TEST_PACKAGING_SCRIPT}" "package usage documents --version" "--version <x.y.z>")
+expect_usage_contains("${TEST_PACKAGING_SCRIPT}" "package usage documents --arch" "--arch <amd64|arm64>")
+expect_usage_contains("${TEST_PACKAGING_SCRIPT}" "package usage documents --build-dir" "--build-dir <dir>")
+expect_usage_contains("${TEST_PACKAGING_SCRIPT}" "package usage documents --dist-dir" "--dist-dir <dir>")
+expect_usage_contains("${TEST_PACKAGING_SCRIPT}" "package usage documents --no-build" "--no-build")
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "are required"
     "missing --arch" ${SAFE_ARGS} --version 1.0.0)
-expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "are required"
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "are required"
     "missing --version" ${SAFE_ARGS} --arch ${host_arch})
-expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
     "missing value for --version" ${SAFE_ARGS} --version)
-expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
     "missing value for --arch" ${SAFE_ARGS} --version 1.0.0 --arch)
-expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
     "missing value for --dist-dir"
     ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} --dist-dir)
-expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
     "option used as a value for --dist-dir"
     ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} --dist-dir --no-build)
-expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
     "missing value for --build-dir"
     ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} --build-dir)
-expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "requires a value"
     "option used as a value for --build-dir"
     ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} --build-dir --no-build)
 expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "unsupported arch"
@@ -145,7 +201,7 @@ expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "invalid version"
     "rejects & in --version" ${SAFE_ARGS} --version "1.0&x" --arch ${host_arch})
 expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "invalid version"
     "rejects backslash in --version" ${SAFE_ARGS} --version "1.0\\x" --arch ${host_arch})
-expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "unknown argument"
+expect_parser_error("${TEST_PACKAGING_SCRIPT}" 2 "unknown argument"
     "unknown argument" ${SAFE_ARGS} --version 1.0.0 --arch ${host_arch} --bogus)
 expect_exit_message("${TEST_PACKAGING_SCRIPT}" 2 "does not match the host architecture"
     "rejects a cross-arch package"
@@ -273,6 +329,12 @@ cat > "$dir/badbin/uname" <<'STUB'
 echo sparc64
 STUB
 chmod +x "$dir/badbin/uname"
+mkdir -p "$dir/amd64bin"
+cat > "$dir/amd64bin/uname" <<'STUB'
+#!/bin/sh
+echo amd64
+STUB
+chmod +x "$dir/amd64bin/uname"
 cat > "$dir/run.sh" <<EOF
 #!/bin/sh
 PATH="$dir/bin:\$PATH" TB_FAKE_ARCH="$other_arch" TB_FAKE_GUI_ARCH="$host_arch" exec "$script" "\$@"
@@ -317,7 +379,13 @@ cat > "$dir/run-unknown-uname.sh" <<EOF
 #!/bin/sh
 unset MSYSTEM BASH_ENV ENV
 export PATH="$dir/badbin:$dir/bin:$dir/nofilebin"
-exec env -u MSYSTEM -u BASH_ENV "$script" "\$@"
+. "$script" "\$@"
+EOF
+cat > "$dir/run-amd64-uname.sh" <<EOF
+#!/bin/sh
+unset MSYSTEM BASH_ENV ENV
+export PATH="$dir/amd64bin:$dir/bin:$dir/nofilebin"
+. "$script" "\$@"
 EOF
 mkdir -p "$dir/cli-only"
 cp "$dir/torrent_builder" "$dir/cli-only/torrent_builder"
@@ -364,7 +432,7 @@ cat > "$dir/run-cr.sh" <<EOF
 #!/bin/sh
 exec "$script" --version 1.0.0 --arch "$host_arch" --no-build --build-dir "\$(printf 'out\\0151')"
 EOF
-chmod +x "$dir/run.sh" "$dir/run-gui.sh" "$dir/run-universal.sh" "$dir/run-gui-version.sh" "$dir/run-nofile.sh" "$dir/run-pe-arm.sh" "$dir/run-brace.sh" "$dir/run-brace-close.sh" "$dir/run-macho-amd64.sh" "$dir/run-macho-arm64.sh" "$dir/run-mingw64.sh" "$dir/run-unknown-msystem.sh" "$dir/run-unknown-uname.sh" "$dir/run-cli-only.sh" "$dir/run-newline.sh" "$dir/run-cr.sh" "$dir/run-unknown-arch.sh" "$dir/run-unknown-gui-arch.sh" "$dir/run-gui-only.sh" "$dir/run-nonexec.sh"
+chmod +x "$dir/run.sh" "$dir/run-gui.sh" "$dir/run-universal.sh" "$dir/run-gui-version.sh" "$dir/run-nofile.sh" "$dir/run-pe-arm.sh" "$dir/run-brace.sh" "$dir/run-brace-close.sh" "$dir/run-macho-amd64.sh" "$dir/run-macho-arm64.sh" "$dir/run-mingw64.sh" "$dir/run-unknown-msystem.sh" "$dir/run-unknown-uname.sh" "$dir/run-cli-only.sh" "$dir/run-newline.sh" "$dir/run-cr.sh" "$dir/run-unknown-arch.sh" "$dir/run-unknown-gui-arch.sh" "$dir/run-gui-only.sh" "$dir/run-nonexec.sh" "$dir/run-amd64-uname.sh"
 mkdir -p "$dir/nofilebin"
 for tool in bash sh cat chmod cp dirname basename mkdir mktemp rm sed tr grep env ls uname; do
     target="$(type -P "$tool" 2>/dev/null || true)"
@@ -430,6 +498,10 @@ expect_exit_message("${arch_dir}/run-unknown-uname.sh" 2
     "cannot determine the host architecture"
     "rejects an unknown uname host"
     --version 1.0.0 --arch amd64 --no-build --build-dir "${arch_dir}")
+expect_exit_message("${arch_dir}/run-amd64-uname.sh" 1
+    "nfpm not found in PATH"
+    "accepts an amd64 uname host"
+    --version 1.0.0 --arch amd64 --no-build --build-dir "${arch_dir}")
 expect_exit_message("${arch_dir}/run-cli-only.sh" 1
     "expected binary not found: ${arch_dir}/cli-only/torrent_builder_gui"
     "rejects a build tree without the GUI binary"
@@ -446,10 +518,18 @@ expect_exit_message("${arch_dir}/run-gui-only.sh" 1
     "expected binary not found: ${arch_dir}/gui-only/torrent_builder"
     "rejects a build tree without the CLI binary"
     --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}/gui-only")
-expect_exit_message("${arch_dir}/run-nonexec.sh" 1
-    "expected binary not found: ${arch_dir}/nonexec/torrent_builder"
-    "rejects a build tree whose CLI binary is not executable"
-    --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}/nonexec")
+# Under MSYS2 the executable bit is synthesized for scripts, so a
+# chmod 0644 stub still passes [ -x ] and this fixture cannot trip the
+# packager loop there (Windows CI run 49047736534); the POSIX legs pin it.
+if(DEFINED ENV{MSYSTEM})
+    message(STATUS
+        "SKIP: non-executable CLI fixture under MSYSTEM (mode bits synthesized for scripts; pinned on POSIX legs)")
+else()
+    expect_exit_message("${arch_dir}/run-nonexec.sh" 1
+        "expected binary not found: ${arch_dir}/nonexec/torrent_builder"
+        "rejects a build tree whose CLI binary is not executable"
+        --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}/nonexec")
+endif()
 expect_exit_message("${arch_dir}/run-brace.sh" 2 "must not contain glob characters"
     "rejects { in --build-dir")
 expect_exit_message("${arch_dir}/run-brace-close.sh" 2 "must not contain glob characters"
@@ -474,7 +554,9 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/tb-render.XXXXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/packager-tmp"
 export TMPDIR="$tmp/packager-tmp"
+export TB_NFPM_CAPTURE="$tmp/nfpm.args"
 build="$tmp/out #1 & a'b c"
+dist="$tmp/dist #&'nested"
 mkdir -p "$build" "$tmp/bin"
 cat > "$build/torrent_builder" <<STUB
 #!/bin/sh
@@ -507,6 +589,7 @@ if [ "${1:-}" != "package" ]; then
     echo "stub nfpm: expected package subcommand, got: $*" >&2
     exit 1
 fi
+printf '%s\n' "$@" >> "${TB_NFPM_CAPTURE:-/dev/null}"
 out=""
 pkg=""
 while [ $# -gt 0 ]; do
@@ -542,11 +625,11 @@ cd "$tmp"
 PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm.yaml" TB_STRIP_CAPTURE="$tmp/strip.args" \
     TB_FAKE_ARCH="$arch" \
     "$script" --version "$version" --arch "$arch" --no-build --build-dir "$build" \
-    --dist-dir "$tmp/dist/nested"
+    --dist-dir "$dist"
 for asset in \
-    "$tmp/dist/nested/torrent_builder_${version}_linux_${arch}" \
-    "$tmp/dist/nested/torrent_builder_${version}_linux_${arch}.deb" \
-    "$tmp/dist/nested/torrent_builder_${version}_linux_${arch}.rpm"
+    "$dist/torrent_builder_${version}_linux_${arch}" \
+    "$dist/torrent_builder_${version}_linux_${arch}.deb" \
+    "$dist/torrent_builder_${version}_linux_${arch}.rpm"
 do
     if [ ! -f "$asset" ]; then
         echo "missing packaged asset: $asset" >&2
@@ -558,7 +641,7 @@ if [ ! -f "$tmp/nfpm.yaml" ]; then
     exit 1
 fi
 for fmt in deb rpm; do
-    if ! grep -Fxq "$fmt" "$tmp/dist/nested/torrent_builder_${version}_linux_${arch}.${fmt}"; then
+    if ! grep -Fxq "$fmt" "$dist/torrent_builder_${version}_linux_${arch}.${fmt}"; then
         echo "FAIL: published ${fmt} package does not contain its own marker" >&2
         exit 1
     fi
@@ -654,6 +737,16 @@ if [ "$(cat "$tmp/strip.args" 2>/dev/null)" != "$expected_strip" ]; then
     cat "$tmp/strip.args" >&2 || true
     exit 1
 fi
+if [ "$(grep -cFx -- '-f' "$tmp/nfpm.args" || true)" != "2" ]; then
+    echo "FAIL: nfpm was not invoked with -f exactly twice" >&2
+    cat "$tmp/nfpm.args" >&2 || true
+    exit 1
+fi
+awk -v f="$build/nfpm.yaml" '$0=="-f"{getline; if($0!=f) bad=1} END{exit bad}' "$tmp/nfpm.args" || {
+    echo "FAIL: each nfpm invocation must pass -f with the rendered config" >&2
+    cat "$tmp/nfpm.args" >&2
+    exit 1
+}
 yaml_path="$(printf '%s' "$build" | sed "s/'/''/g")"
 for binary in torrent_builder torrent_builder_gui; do
     expected="src: '${yaml_path}/${binary}'"
@@ -698,7 +791,7 @@ for pair_src_dst in \
         exit 1
     fi
 done
-if ! cmp -s "$build/torrent_builder" "$tmp/dist/nested/torrent_builder_${version}_linux_${arch}"; then
+if ! cmp -s "$build/torrent_builder" "$dist/torrent_builder_${version}_linux_${arch}"; then
     echo "the raw published asset is not the CLI binary" >&2
     exit 1
 fi
@@ -982,16 +1075,18 @@ if(DEFINED TEST_VERIFY_SCRIPT)
     expect_exit_for("${TEST_VERIFY_SCRIPT}" 0 "verify help exits 0" --help)
     expect_usage("${TEST_VERIFY_SCRIPT}" "verify --help prints usage" --help)
     expect_usage("${TEST_VERIFY_SCRIPT}" "verify -h prints usage" -h)
-    expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "--deb is required" "verify requires --deb")
-    expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "requires a value"
+    expect_usage_contains("${TEST_VERIFY_SCRIPT}" "verify usage documents --deb" "--deb <path>")
+    expect_usage_contains("${TEST_VERIFY_SCRIPT}" "verify usage documents --skip-containers" "--skip-containers")
+    expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "--deb is required" "verify requires --deb")
+    expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "requires a value"
         "verify rejects --deb without a value" --deb)
-    expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "requires a value"
+    expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "requires a value"
         "verify rejects --rpm without a value" --deb /tmp/torrent-builder.deb --rpm)
-    expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "requires a value"
+    expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "requires a value"
         "verify rejects --version without a value" --deb /tmp/torrent-builder.deb --version)
-    expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "requires a value"
+    expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "requires a value"
         "verify rejects an option as the --deb value" --deb --skip-containers)
-    expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "unknown argument"
+    expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "unknown argument"
         "verify rejects an unknown argument" --bogus)
     expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "invalid version"
         "verify rejects glob characters in --version" --deb /tmp/torrent-builder.deb --version '1.0.0+*')
