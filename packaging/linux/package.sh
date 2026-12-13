@@ -69,7 +69,7 @@ BUILD_DIR_SED="$(printf '%s' "$BUILD_DIR" | sed -e 's/[\\&#]/\\&/g' -e "s/'/''/g
 sed -e "s#@VERSION@#${VERSION}#g" -e "s#@ARCH@#${ARCH}#g" -e "s#@BUILD_DIR@#${BUILD_DIR_SED}#g" \
     packaging/linux/nfpm.yaml.in > "$BUILD_DIR/nfpm.yaml"
 
-TMP_OUT="$(mktemp -d "${TMPDIR:-/tmp}/torrent-builder-nfpm.XXXXXX")"
+TMP_OUT="$(mktemp -d "$DIST_DIR/.nfpm.XXXXXX")"
 trap 'rm -rf "$TMP_OUT"' EXIT
 
 nfpm package -p deb -f "$BUILD_DIR/nfpm.yaml" -t "$TMP_OUT"
@@ -85,11 +85,20 @@ fi
 
 DEB="$DIST_DIR/torrent_builder_${VERSION}_linux_${ARCH}.deb"
 RPM="$DIST_DIR/torrent_builder_${VERSION}_linux_${ARCH}.rpm"
+RAW="$DIST_DIR/torrent_builder_${VERSION}_linux_${ARCH}"
+
+# Stage every asset in TMP_OUT before publishing anything: the raw CLI
+# copy is the only step that can fail midway, and it must not leave the
+# new packages published next to a stale (or missing) raw binary.
+# TMP_OUT lives in DIST_DIR, so the publishing moves are same-filesystem
+# renames (an interruption between them can still publish a subset,
+# which the versioned file names make visible).
+cp "$BUILD_DIR/torrent_builder" "$TMP_OUT/torrent_builder_${VERSION}_linux_${ARCH}"
 mv "$DEB_SRC" "$DEB"
 mv "$RPM_SRC" "$RPM"
 
 # Keep publishing the standalone CLI binary: torrent_builder update looks for
 # exactly this asset name.
-cp "$BUILD_DIR/torrent_builder" "$DIST_DIR/torrent_builder_${VERSION}_linux_${ARCH}"
+mv "$TMP_OUT/torrent_builder_${VERSION}_linux_${ARCH}" "$RAW"
 
-ls -la "$DEB" "$RPM" "$DIST_DIR/torrent_builder_${VERSION}_linux_${ARCH}"
+ls -la "$DEB" "$RPM" "$RAW"

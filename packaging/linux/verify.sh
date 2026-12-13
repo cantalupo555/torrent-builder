@@ -241,6 +241,20 @@ if [ -n "$RPM" ]; then
     esac
 fi
 
+# Sibling arch derivation: a generic file name still gets its expected
+# architecture from the other package's file name.
+if [ -z "$DEB_ARCH_EXPECTED" ] && [ -n "$RPM_ARCH_EXPECTED" ]; then
+    case "$RPM_ARCH_EXPECTED" in
+        x86_64) DEB_ARCH_EXPECTED=amd64 ;;
+        aarch64) DEB_ARCH_EXPECTED=arm64 ;;
+    esac
+fi
+if [ -z "$RPM_ARCH_EXPECTED" ] && [ -n "$DEB_ARCH_EXPECTED" ]; then
+    case "$DEB_ARCH_EXPECTED" in
+        amd64) RPM_ARCH_EXPECTED=x86_64 ;;
+        arm64) RPM_ARCH_EXPECTED=aarch64 ;;
+    esac
+fi
 if [ -n "$DEB_ARCH_EXPECTED" ]; then
     DEB_ARCH="$(dpkg-deb -f "$DEB" Architecture)"
     if [ "$DEB_ARCH" != "$DEB_ARCH_EXPECTED" ]; then
@@ -290,12 +304,30 @@ if [ -z "${EXPECTED_PACKAGE_VERSION:-}" ] && [ -n "$RPM_VERSION_IN_NAME" ]; then
     EXPECTED_PACKAGE_BASE_VERSION="$(molded_base_version "$RPM_VERSION_IN_NAME")"
 fi
 # Mirror the arch fallback: when neither --version nor an RPM file name
-# carries a version, derive the Fedora container expectation (full and
-# base forms) from the deb name.
+# carries a version, derive the Fedora container expectation from the deb
+# name. This is a sibling channel, so it carries the molded base only
+# (build suffixes may differ between formats, as on the host siblings).
 if [ -z "${EXPECTED_PACKAGE_VERSION:-}" ] && [ -n "$DEB_VERSION_IN_NAME" ]; then
-    EXPECTED_PACKAGE_VERSION="$(molded_version "$DEB_VERSION_IN_NAME")"
     EXPECTED_PACKAGE_BASE_VERSION="$(molded_base_version "$DEB_VERSION_IN_NAME")"
+    if [ -z "$EXPECTED_PACKAGE_BASE_VERSION" ]; then
+        echo "error: $deb_base carries a version with an empty molded base" >&2
+        exit 1
+    fi
 fi
+# Both file names generic and no --version: derive the container
+# expectation (bases only) and the expected RPM architecture from the deb
+# metadata itself, so the Fedora check still compares against the deb.
+if [ -z "${EXPECTED_PACKAGE_VERSION:-}" ] && [ -z "${EXPECTED_PACKAGE_BASE_VERSION:-}" ] && [ -n "$RPM" ]; then
+    if [ -z "$DEB_VERSION" ]; then
+        DEB_VERSION="$(dpkg-deb -f "$DEB" Version)"
+    fi
+    EXPECTED_PACKAGE_BASE_VERSION="$(molded_base_version "$DEB_VERSION")"
+    if [ -z "$EXPECTED_PACKAGE_BASE_VERSION" ]; then
+        echo "error: $DEB declares version '$DEB_VERSION' with an empty molded base" >&2
+        exit 1
+    fi
+fi
+
 # The container check compares the RPM metadata version against
 # EXPECTED_PACKAGE_VERSION, which retains molded --version when one is
 # passed; the filename-derived version needs its own channel so a lying RPM
@@ -411,6 +443,21 @@ if [ -n "$RPM" ]; then
                 exit 1
             fi
         fi
+        # Both names generic and no --version: the metadata of the two
+        # packages must still agree with each other.
+        if [ -z "$VERSION" ] && [ -z "$DEB_VERSION_IN_NAME" ] && [ -z "$RPM_VERSION_IN_NAME" ]; then
+            if [ -z "${DEB_ARCH:-}" ]; then
+                DEB_ARCH="$(dpkg-deb -f "$DEB" Architecture)"
+            fi
+            if ! version_bases_match "$DEB_VERSION" "$RPM_VERSION"; then
+                echo "error: deb and rpm metadata versions disagree: deb '$DEB_VERSION' vs rpm '$RPM_VERSION'" >&2
+                exit 1
+            fi
+            case "${DEB_ARCH:-}/$RPM_ARCH" in
+                amd64/x86_64|arm64/aarch64) ;;
+                *) echo "error: deb and rpm metadata architectures disagree: deb '${DEB_ARCH:-}' vs rpm '$RPM_ARCH'" >&2; exit 1 ;;
+            esac
+        fi
         RPM_DEPENDS="$(rpm -qpR "$RPM")"
         for dep in "${RPM_DEPS[@]}"; do
             if ! printf '%s\n' "$RPM_DEPENDS" | grep -qxF "$dep"; then
@@ -498,8 +545,13 @@ if [ -n "$RPM" ]; then
             version_matches() {
                 [ "$1" = "$2" ] || { [ -n "${3:-}" ] && [ "$1" = "$3" ]; }
             }
+            version_bases_match() {
+                [ -n "$1" ] && [ -n "$2" ] && [ "${1%%+*}" = "$2" ]
+            }
             expected_desc() {
-                if [ -n "${2:-}" ] && [ "$2" != "$1" ]; then
+                if [ -z "$1" ]; then
+                    printf '"'"'%s'"'"' "$2"
+                elif [ -n "${2:-}" ] && [ "$2" != "$1" ]; then
                     printf '"'"'%s or %s'"'"' "$1" "$2"
                 else
                     printf '"'"'%s'"'"' "$1"
@@ -541,7 +593,12 @@ if [ -n "$RPM" ]; then
                 echo "error: RPM declares architecture '"'"'$arch'"'"', expected $TB_EXPECTED_ARCH" >&2
                 exit 1
             fi
-            if [ -n "${TB_EXPECTED_PACKAGE_VERSION:-}" ] && ! version_matches "$version" "$TB_EXPECTED_PACKAGE_VERSION" "${TB_EXPECTED_PACKAGE_BASE_VERSION:-}"; then
+            if [ -z "${TB_EXPECTED_PACKAGE_VERSION:-}" ] && [ -n "${TB_EXPECTED_PACKAGE_BASE_VERSION:-}" ]; then
+                if ! version_bases_match "$version" "$TB_EXPECTED_PACKAGE_BASE_VERSION"; then
+                    echo "error: RPM declares version '"'"'$version'"'"', expected $(expected_desc "$TB_EXPECTED_PACKAGE_VERSION" "${TB_EXPECTED_PACKAGE_BASE_VERSION:-}")" >&2
+                    exit 1
+                fi
+            elif [ -n "${TB_EXPECTED_PACKAGE_VERSION:-}" ] && ! version_matches "$version" "$TB_EXPECTED_PACKAGE_VERSION" "${TB_EXPECTED_PACKAGE_BASE_VERSION:-}"; then
                 echo "error: RPM declares version '"'"'$version'"'"', expected $(expected_desc "$TB_EXPECTED_PACKAGE_VERSION" "${TB_EXPECTED_PACKAGE_BASE_VERSION:-}")" >&2
                 exit 1
             fi

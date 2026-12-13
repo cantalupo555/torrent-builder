@@ -52,6 +52,9 @@ overrides:
       # Deliberate transitive pin for the Qt platform plugins; the binaries do
       # not link Qt6::DBus directly.
       - libQt6DBus.so.6()(64bit)
+      # Fedora's rb_libtorrent package ships the libtorrent-rasterbar.so.2.0
+      # SONAME (verified against the fc44 package payload), so the SONAME
+      # dependency below resolves there as-is.
       - libtorrent-rasterbar.so.2.0()(64bit)
       - rb_libtorrent >= 2.0.10
       - libssl.so.3()(64bit)
