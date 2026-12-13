@@ -1,0 +1,55 @@
+# packaging_timeouts: both packaging suites must keep TIMEOUT 900.
+#
+# A dropped shift in a while-loop argument parser would hang the suite
+# forever; the timeout turns that into a failure. This script reads the
+# registered test properties back through ctest's JSON report so a
+# dropped set_tests_properties, a dropped test name, or a changed value
+# fails here instead of silently restoring the unbounded hang.
+if(NOT DEFINED TEST_BINARY_DIR OR NOT DEFINED TEST_CTEST_COMMAND)
+    message(FATAL_ERROR "TEST_BINARY_DIR and TEST_CTEST_COMMAND are required")
+endif()
+
+execute_process(
+    COMMAND "${TEST_CTEST_COMMAND}" --test-dir "${TEST_BINARY_DIR}" --show-only=json-v1
+    OUTPUT_VARIABLE _json
+    RESULT_VARIABLE _rc)
+if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "ctest --show-only failed with exit ${_rc}")
+endif()
+
+string(JSON _count LENGTH "${_json}" tests)
+set(_checked_args OFF)
+set(_checked_verify OFF)
+if(_count GREATER 0)
+    math(EXPR _last "${_count} - 1")
+    foreach(_i RANGE ${_last})
+        string(JSON _name GET "${_json}" tests ${_i} name)
+        if(_name STREQUAL "packaging_args" OR _name STREQUAL "packaging_verify")
+            string(JSON _props GET "${_json}" tests ${_i} properties)
+            string(JSON _pcount LENGTH "${_props}")
+            set(_timeout "")
+            if(_pcount GREATER 0)
+                math(EXPR _plast "${_pcount} - 1")
+                foreach(_j RANGE ${_plast})
+                    string(JSON _pname GET "${_props}" ${_j} name)
+                    if(_pname STREQUAL "TIMEOUT")
+                        string(JSON _timeout GET "${_props}" ${_j} value)
+                    endif()
+                endforeach()
+            endif()
+            if(NOT _timeout MATCHES "^900(\\.0)?$")
+                message(FATAL_ERROR "${_name} TIMEOUT is '${_timeout}', expected 900")
+            endif()
+            if(_name STREQUAL "packaging_args")
+                set(_checked_args ON)
+            else()
+                set(_checked_verify ON)
+            endif()
+        endif()
+    endforeach()
+endif()
+
+if(NOT _checked_args OR NOT _checked_verify)
+    message(FATAL_ERROR "packaging_args and packaging_verify must both be registered (args=${_checked_args} verify=${_checked_verify})")
+endif()
+message(STATUS "packaging_timeouts: packaging_args and packaging_verify both report TIMEOUT 900")

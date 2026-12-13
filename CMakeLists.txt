@@ -95,7 +95,14 @@ if(NOT yaml-cpp_FOUND)
         URL https://github.com/jbeder/yaml-cpp/archive/refs/tags/yaml-cpp-0.9.0.tar.gz
     )
     set(YAML_CPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    # Pin the fetched build static: packaged binaries must not pick up a
+    # system libyaml-cpp.so on hosts that happen to provide one.
+    set(YAML_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(yaml-cpp)
+    get_target_property(_yaml_cpp_type yaml-cpp TYPE)
+    if(NOT _yaml_cpp_type STREQUAL "STATIC_LIBRARY")
+        message(FATAL_ERROR "yaml-cpp FetchContent build is '${_yaml_cpp_type}', expected STATIC_LIBRARY")
+    endif()
 endif()
 
 # GoogleTest (testing framework)
@@ -350,6 +357,15 @@ if(TB_TEST_BASH)
             -DTEST_BASH=${TB_TEST_BASH}
             -DTEST_VERIFY_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/linux/verify.sh
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_verify.cmake)
+
+    # Both suites drive while-loop argument parsers through hundreds of
+    # bash subprocesses; a dropped shift would hang instead of failing.
+    set_tests_properties(packaging_args packaging_verify PROPERTIES TIMEOUT 900)
+    add_test(NAME packaging_timeouts
+        COMMAND ${CMAKE_COMMAND}
+            "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+            "-DTEST_CTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_timeouts.cmake)
 endif()
 
 # The forwarding case needs an OpenSSL prefix that FindOpenSSL accepts on every

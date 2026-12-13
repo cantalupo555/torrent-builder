@@ -31,16 +31,19 @@ depends:
   - libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10)
   - libssl3t64 | libssl3
   - libxcb-cursor0t64 | libxcb-cursor0
-  - libyaml-cpp0.8
+  # No yaml-cpp entry: package.sh disables find_package for yaml-cpp and
+  # CMakeLists.txt pins the FetchContent build static, so the shipped
+  # binaries do not link libyaml-cpp.so on any build host.
   - curl
 
 # nfpm writes the RPM header directly, so rpmbuild never runs its automatic
 # dependency generator. Depend on SONAMEs instead of distro package names: they
 # resolve on any RPM distribution. The versioned libtorrent entry is the
 # exception: it pins the floor the build requires and names Fedora's
-# rb_libtorrent package (CI does not yet run the verifier against a built
-# RPM; the packaging_verify test exercises it only with stubbed tools).
-# Other RPM distributions may need their own package name for that floor.
+# rb_libtorrent package, so this RPM targets Fedora — other distributions
+# cannot satisfy that named dep as-is and need their own package name for
+# the floor. (CI does not yet run the verifier against a built RPM; the
+# packaging_verify test exercises it only with stubbed tools.)
 overrides:
   rpm:
     depends:
@@ -60,7 +63,6 @@ overrides:
       - libssl.so.3()(64bit)
       - libcrypto.so.3()(64bit)
       - libxcb-cursor.so.0()(64bit)
-      - libyaml-cpp.so.0.8()(64bit)
       - curl
 
 contents:

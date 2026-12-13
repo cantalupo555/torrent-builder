@@ -301,6 +301,31 @@ function(tb_case_disabled)
     message(STATUS "PASS: disabled")
 endfunction()
 
+function(tb_case_yaml_static_pin)
+    # The packaged binaries must never link a shared yaml-cpp: the package
+    # metadata declares no yaml-cpp dependency. Seed shared requests and
+    # force the FetchContent path; the configure must either pin the build
+    # static (success with the cache pinned OFF) or fail loudly with the
+    # STATIC_LIBRARY guard — never silently configure a shared build.
+    set(case_dir "${CMAKE_CURRENT_BINARY_DIR}/gui-matrix-yaml-static-pin")
+    tb_nested_configure("${case_dir}"
+        -DCMAKE_DISABLE_FIND_PACKAGE_yaml-cpp=ON
+        -DYAML_BUILD_SHARED_LIBS=ON
+        -DBUILD_SHARED_LIBS=ON)
+    if(NESTED_RESULT EQUAL 0)
+        tb_read_cache("yaml_static_pin" "${case_dir}/CMakeCache.txt" cache)
+        if(NOT cache MATCHES "YAML_BUILD_SHARED_LIBS:BOOL=OFF")
+            message(FATAL_ERROR "FAIL: yaml_static_pin: seeded shared request silently produced a shared yaml-cpp build")
+        endif()
+    else()
+        set(combined "${NESTED_OUTPUT}${NESTED_ERROR}")
+        if(NOT combined MATCHES "expected STATIC_LIBRARY")
+            message(FATAL_ERROR "FAIL: yaml_static_pin: configure failed without the STATIC_LIBRARY guard:\n${combined}")
+        endif()
+    endif()
+    message(STATUS "PASS: yaml_static_pin")
+endfunction()
+
 function(tb_case_forwarding)
     set(case_dir "${CMAKE_CURRENT_BINARY_DIR}/gui-matrix-forwarding")
 
@@ -588,6 +613,7 @@ elseif(TEST_MATRIX_CASE STREQUAL "optional_missing_qt")
     tb_case_optional_missing_qt()
 elseif(TEST_MATRIX_CASE STREQUAL "disabled")
     tb_case_disabled()
+    tb_case_yaml_static_pin()
 elseif(TEST_MATRIX_CASE STREQUAL "forwarding")
     tb_case_forwarding()
 elseif(TEST_MATRIX_CASE STREQUAL "prefix_list")

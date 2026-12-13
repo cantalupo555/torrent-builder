@@ -377,6 +377,19 @@ else
 fi
 STUB
 chmod +x "$dir/bin/file"
+cat > "$dir/bin/readelf" <<'STUB'
+#!/bin/sh
+dyn=0
+for a in "$@"; do
+    if [ "$a" = "-d" ]; then dyn=1; fi
+done
+if [ "$dyn" != 1 ]; then
+    echo "stub readelf: expected -d" >&2
+    exit 1
+fi
+exit 0
+STUB
+chmod +x "$dir/bin/readelf"
 mkdir -p "$dir/pebin"
 cat > "$dir/pebin/uname" <<'STUB'
 #!/bin/sh
@@ -699,7 +712,7 @@ fi
 if [ "${TB_NFPM_DELETE_BUILD:-0}" = 1 ] && [ "$pkg" = rpm ]; then
     rm -f "$(dirname "$cfg")/torrent_builder"
 fi
-if [ "${TB_NFPM_FAIL:-0}" = 1 ]; then
+if [ "${TB_NFPM_FAIL:-0}" = 1 ] && { [ -z "${TB_NFPM_FAIL_FMT:-}" ] || [ "${TB_NFPM_FAIL_FMT}" = "$pkg" ]; }; then
     echo "stub nfpm: failing after writing package" >&2
     exit 1
 fi
@@ -713,7 +726,36 @@ else
     echo "ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)"
 fi
 STUB
-chmod +x "$tmp/bin/strip" "$tmp/bin/nfpm" "$tmp/bin/file"
+cat > "$tmp/bin/readelf" <<'STUB'
+#!/bin/sh
+dyn=0
+last=""
+for a in "$@"; do
+    case "$a" in
+        -d) dyn=1 ;;
+        *) last="$a" ;;
+    esac
+done
+if [ "$dyn" != 1 ]; then
+    echo "stub readelf: expected -d" >&2
+    exit 1
+fi
+mode="${TB_FAKE_READELF_LIBYAML:-0}"
+if [ "$mode" = fail ]; then
+    echo "stub readelf: failing inspection" >&2
+    exit 1
+fi
+hit=0
+case "$last" in
+    *torrent_builder_gui) case "$mode" in gui|both|1) hit=1 ;; esac ;;
+    *torrent_builder) case "$mode" in cli|both|1) hit=1 ;; esac ;;
+esac
+if [ "$hit" = 1 ]; then
+    printf ' 0x0000000000000001 (NEEDED)             Shared library: [libyaml-cpp.so.0.8]\n'
+fi
+exit 0
+STUB
+chmod +x "$tmp/bin/strip" "$tmp/bin/nfpm" "$tmp/bin/file" "$tmp/bin/readelf"
 # Run the packager by absolute path from outside the repo: it must resolve
 # its template and tree through $ROOT (common.sh cd), not the caller's cwd.
 cd "$tmp"
@@ -756,7 +798,6 @@ for rendered_dep in \
   '  - libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10)' \
   '  - libssl3t64 | libssl3' \
   '  - libxcb-cursor0t64 | libxcb-cursor0' \
-  '  - libyaml-cpp0.8' \
   '  - curl' \
   '      - glibc >= 2.39' \
   '      - libstdc++ >= 13' \
@@ -769,7 +810,6 @@ for rendered_dep in \
   '      - libssl.so.3()(64bit)' \
   '      - libcrypto.so.3()(64bit)' \
   '      - libxcb-cursor.so.0()(64bit)' \
-  '      - libyaml-cpp.so.0.8()(64bit)' \
   '      - curl' \
 ; do
     if ! grep -Fxq -- "$rendered_dep" "$tmp/nfpm.yaml"; then
@@ -817,8 +857,8 @@ fi
 deb_dep_count="$(sed -n '/^depends:/,/^overrides:/p' "$tmp/nfpm.yaml" | grep -c '^  - ' || true)"
 rpm_dep_count="$(sed -n '/^overrides:/,/^contents:/p' "$tmp/nfpm.yaml" | grep -c '^      - ' || true)"
 dst_count="$(grep -c '^    dst: ' "$tmp/nfpm.yaml" || true)"
-if [ "$deb_dep_count" != "11" ] || [ "$rpm_dep_count" != "13" ] || [ "$dst_count" != "7" ]; then
-    echo "FAIL: rendered config section counts deb=$deb_dep_count rpm=$rpm_dep_count dst=$dst_count (expected 11/13/7)" >&2
+if [ "$deb_dep_count" != "10" ] || [ "$rpm_dep_count" != "12" ] || [ "$dst_count" != "7" ]; then
+    echo "FAIL: rendered config section counts deb=$deb_dep_count rpm=$rpm_dep_count dst=$dst_count (expected 10/12/7)" >&2
     cat "$tmp/nfpm.yaml" >&2
     exit 1
 fi
@@ -935,13 +975,13 @@ if ! cmp -s "$build/torrent_builder" "$dist/torrent_builder_${version}_linux_${a
     echo "the raw published asset is not the CLI binary" >&2
     exit 1
 fi
-if ! grep -Fq "version: ${version}" "$tmp/nfpm.yaml"; then
-    echo "rendered config does not contain the package version" >&2
+if ! grep -Fxq "version: ${version}" "$tmp/nfpm.yaml"; then
+    echo "rendered config does not contain the exact package version line" >&2
     cat "$tmp/nfpm.yaml" >&2
     exit 1
 fi
-if ! grep -Fq "arch: ${arch}" "$tmp/nfpm.yaml"; then
-    echo "rendered config does not contain the target architecture" >&2
+if ! grep -Fxq "arch: ${arch}" "$tmp/nfpm.yaml"; then
+    echo "rendered config does not contain the exact target architecture line" >&2
     cat "$tmp/nfpm.yaml" >&2
     exit 1
 fi
@@ -969,8 +1009,8 @@ done
 # Guard variants: single-package nfpm output, missing nfpm, missing strip,
 # and a fake-cmake build invocation (no --no-build).
 mkdir -p "$tmp/bin-nonfpm" "$tmp/bin-nostrip" "$tmp/farm"
-cp "$tmp/bin/strip" "$tmp/bin/file" "$tmp/bin-nonfpm/"
-cp "$tmp/bin/nfpm" "$tmp/bin/file" "$tmp/bin-nostrip/"
+cp "$tmp/bin/strip" "$tmp/bin/file" "$tmp/bin/readelf" "$tmp/bin-nonfpm/"
+cp "$tmp/bin/nfpm" "$tmp/bin/file" "$tmp/bin/readelf" "$tmp/bin-nostrip/"
 for tool in bash sh cat chmod cp dirname basename mkdir mktemp rm sed tr grep env ls uname find mv; do
     target="$(type -P "$tool" 2>/dev/null || true)"
     if [ -n "$target" ]; then
@@ -1035,7 +1075,7 @@ if [ ! -f "$tmp/dist-nostrip/torrent_builder_${version}_linux_${arch}.deb" ]; th
 fi
 
 mkdir -p "$tmp/bin-stripfail"
-cp "$tmp/bin/nfpm" "$tmp/bin/file" "$tmp/bin-stripfail/"
+cp "$tmp/bin/nfpm" "$tmp/bin/file" "$tmp/bin/readelf" "$tmp/bin-stripfail/"
 cat > "$tmp/bin-stripfail/strip" <<'STUB'
 #!/bin/sh
 echo "fake strip: failing" >&2
@@ -1079,6 +1119,85 @@ grep -Fq "stub nfpm: failing" "$tmp/nfpmfail.log" || {
 if [ -e "$tmp/dist-nfpmfail/torrent_builder_${version}_linux_${arch}.deb" ] || [ -e "$tmp/dist-nfpmfail/torrent_builder_${version}_linux_${arch}.rpm" ] || [ -e "$tmp/dist-nfpmfail/torrent_builder_${version}_linux_${arch}" ]; then
     echo "FAIL: packages were published despite the nfpm failure" >&2
     ls -la "$tmp/dist-nfpmfail" >&2 || true
+    exit 1
+fi
+
+for fail_fmt in deb rpm; do
+    if TB_NFPM_FAIL=1 TB_NFPM_FAIL_FMT="$fail_fmt" PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm-fail-${fail_fmt}.yaml" TB_STRIP_CAPTURE="$tmp/strip-nfpmfail-${fail_fmt}.args" \
+        TB_FAKE_ARCH="$arch" "$script" --version "$version" --arch "$arch" --no-build \
+        --build-dir "$build" --dist-dir "$tmp/dist-nfpmfail-${fail_fmt}" >"$tmp/nfpmfail-${fail_fmt}.log" 2>&1; then
+        echo "FAIL: ${fail_fmt}-only nfpm failure was accepted" >&2
+        cat "$tmp/nfpmfail-${fail_fmt}.log" >&2
+        exit 1
+    fi
+    if [ -e "$tmp/dist-nfpmfail-${fail_fmt}/torrent_builder_${version}_linux_${arch}.deb" ] || [ -e "$tmp/dist-nfpmfail-${fail_fmt}/torrent_builder_${version}_linux_${arch}.rpm" ] || [ -e "$tmp/dist-nfpmfail-${fail_fmt}/torrent_builder_${version}_linux_${arch}" ]; then
+        echo "FAIL: packages were published despite the ${fail_fmt}-only nfpm failure" >&2
+        ls -la "$tmp/dist-nfpmfail-${fail_fmt}" >&2 || true
+        exit 1
+    fi
+done
+
+if TB_FAKE_READELF_LIBYAML=1 PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm-yaml.yaml" TB_STRIP_CAPTURE="$tmp/strip-yaml.args" \
+    TB_FAKE_ARCH="$arch" "$script" --version "$version" --arch "$arch" --no-build \
+    --build-dir "$build" --dist-dir "$tmp/dist-yaml" >"$tmp/yaml.log" 2>&1; then
+    echo "FAIL: dynamically linked libyaml-cpp binary tree was accepted" >&2
+    cat "$tmp/yaml.log" >&2
+    exit 1
+fi
+grep -Fq "links libyaml-cpp dynamically" "$tmp/yaml.log" || {
+    echo "FAIL: libyaml-cpp rejection gave the wrong error" >&2
+    cat "$tmp/yaml.log" >&2
+    exit 1
+}
+if [ -e "$tmp/dist-yaml/torrent_builder_${version}_linux_${arch}.deb" ] || [ -e "$tmp/dist-yaml/torrent_builder_${version}_linux_${arch}.rpm" ] || [ -e "$tmp/dist-yaml/torrent_builder_${version}_linux_${arch}" ]; then
+    echo "FAIL: packages were published despite the dynamic libyaml-cpp link" >&2
+    ls -la "$tmp/dist-yaml" >&2 || true
+    exit 1
+fi
+
+if TB_FAKE_READELF_LIBYAML=gui PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm-yaml-gui.yaml" TB_STRIP_CAPTURE="$tmp/strip-yaml-gui.args" \
+    TB_FAKE_ARCH="$arch" "$script" --version "$version" --arch "$arch" --no-build \
+    --build-dir "$build" --dist-dir "$tmp/dist-yaml-gui" >"$tmp/yaml-gui.log" 2>&1; then
+    echo "FAIL: GUI-only dynamic libyaml-cpp link was accepted" >&2
+    cat "$tmp/yaml-gui.log" >&2
+    exit 1
+fi
+grep -Fq "torrent_builder_gui links libyaml-cpp dynamically" "$tmp/yaml-gui.log" || {
+    echo "FAIL: GUI-only libyaml-cpp rejection named the wrong binary" >&2
+    cat "$tmp/yaml-gui.log" >&2
+    exit 1
+}
+
+mkdir -p "$tmp/bin-noreadelf"
+cp "$tmp/bin/strip" "$tmp/bin/file" "$tmp/bin/nfpm" "$tmp/bin-noreadelf/"
+if PATH="$tmp/bin-noreadelf:$tmp/farm" TB_CAPTURE="$tmp/nfpm-noreadelf.yaml" TB_STRIP_CAPTURE="$tmp/strip-noreadelf.args" \
+    TB_FAKE_ARCH="$arch" "$script" --version "$version" --arch "$arch" --no-build \
+    --build-dir "$build" --dist-dir "$tmp/dist-noreadelf" >"$tmp/noreadelf.log" 2>&1; then
+    echo "FAIL: run without readelf was accepted" >&2
+    cat "$tmp/noreadelf.log" >&2
+    exit 1
+fi
+grep -Fq "readelf is required" "$tmp/noreadelf.log" || {
+    echo "FAIL: missing-readelf run gave the wrong error" >&2
+    cat "$tmp/noreadelf.log" >&2
+    exit 1
+}
+
+if TB_FAKE_READELF_LIBYAML=fail PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm-readelffail.yaml" TB_STRIP_CAPTURE="$tmp/strip-readelffail.args" \
+    TB_FAKE_ARCH="$arch" "$script" --version "$version" --arch "$arch" --no-build \
+    --build-dir "$build" --dist-dir "$tmp/dist-readelffail" >"$tmp/readelffail.log" 2>&1; then
+    echo "FAIL: failing-readelf run was accepted" >&2
+    cat "$tmp/readelffail.log" >&2
+    exit 1
+fi
+grep -Fq "failed to inspect" "$tmp/readelffail.log" || {
+    echo "FAIL: failing-readelf run gave the wrong error" >&2
+    cat "$tmp/readelffail.log" >&2
+    exit 1
+}
+if [ -e "$tmp/dist-readelffail/torrent_builder_${version}_linux_${arch}.deb" ] || [ -e "$tmp/dist-readelffail/torrent_builder_${version}_linux_${arch}.rpm" ] || [ -e "$tmp/dist-readelffail/torrent_builder_${version}_linux_${arch}" ]; then
+    echo "FAIL: packages were published despite the readelf inspection failure" >&2
+    ls -la "$tmp/dist-readelffail" >&2 || true
     exit 1
 fi
 
@@ -1160,6 +1279,11 @@ grep -Fxq -- '-DTB_REQUIRE_GUI=ON' "$tmp/cmake.args" || {
     cat "$tmp/cmake.args" >&2
     exit 1
 }
+grep -Fxq -- '-DCMAKE_DISABLE_FIND_PACKAGE_yaml-cpp=ON' "$tmp/cmake.args" || {
+    echo "FAIL: fake-cmake run did not force the static FetchContent yaml-cpp build" >&2
+    cat "$tmp/cmake.args" >&2
+    exit 1
+}
 grep -Fxq -- '--target' "$tmp/cmake.args" && grep -Fxq -- 'torrent_builder' "$tmp/cmake.args" && grep -Fxq -- 'torrent_builder_gui' "$tmp/cmake.args" || {
     echo "FAIL: fake-cmake run did not build both targets" >&2
     cat "$tmp/cmake.args" >&2
@@ -1175,10 +1299,11 @@ awk '
   inv==1 && $0=="-S"{ s=1 }
   inv==1 && $0=="-DTB_ENABLE_GUI=ON"{ g=1 }
   inv==1 && $0=="-DTB_REQUIRE_GUI=ON"{ r=1 }
+  inv==1 && $0=="-DCMAKE_DISABLE_FIND_PACKAGE_yaml-cpp=ON"{ y=1 }
   inv==2 && $0=="--build"{ b=1 }
   inv==2 && $0=="--parallel"{ p=1 }
   inv==2 && $0=="--target"{ t=1 }
-  END { exit !(inv==2 && s && g && r && b && p && t) }' "$tmp/cmake.args" || {
+  END { exit !(inv==2 && s && g && r && y && b && p && t) }' "$tmp/cmake.args" || {
     echo "FAIL: fake-cmake required configure/build flags missing or misplaced" >&2
     cat "$tmp/cmake.args" >&2
     exit 1
