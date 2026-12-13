@@ -360,7 +360,11 @@ if(TB_TEST_BASH)
 
     # Both suites drive while-loop argument parsers through hundreds of
     # bash subprocesses; a dropped shift would hang instead of failing.
-    set_tests_properties(packaging_args packaging_verify PROPERTIES TIMEOUT 900)
+    # packaging_verify needs more headroom on the slowest runner
+    # (windows-11-arm under MSYS2): it was killed at exactly 900s there
+    # (run 49151658224, Timeout 900.03 sec) while packaging_args fits.
+    set_tests_properties(packaging_args PROPERTIES TIMEOUT 900)
+    set_tests_properties(packaging_verify PROPERTIES TIMEOUT 1800)
     add_test(NAME packaging_timeouts
         COMMAND ${CMAKE_COMMAND}
             "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"

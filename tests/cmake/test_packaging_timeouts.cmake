@@ -1,4 +1,6 @@
-# packaging_timeouts: both packaging suites must keep TIMEOUT 900.
+# packaging_timeouts: packaging_args keeps TIMEOUT 900 and
+# packaging_verify TIMEOUT 1800 (it needs the headroom on the slowest
+# windows-11-arm runner, where a 900s cap killed it at 900.03s).
 #
 # A dropped shift in a while-loop argument parser would hang the suite
 # forever; the timeout turns that into a failure. This script reads the
@@ -37,13 +39,15 @@ if(_count GREATER 0)
                     endif()
                 endforeach()
             endif()
-            if(NOT _timeout MATCHES "^900(\\.0)?$")
-                message(FATAL_ERROR "${_name} TIMEOUT is '${_timeout}', expected 900")
-            endif()
             if(_name STREQUAL "packaging_args")
+                set(_expected "900")
                 set(_checked_args ON)
             else()
+                set(_expected "1800")
                 set(_checked_verify ON)
+            endif()
+            if(NOT _timeout MATCHES "^${_expected}(\\.0)?$")
+                message(FATAL_ERROR "${_name} TIMEOUT is '${_timeout}', expected ${_expected}")
             endif()
         endif()
     endforeach()
@@ -52,4 +56,4 @@ endif()
 if(NOT _checked_args OR NOT _checked_verify)
     message(FATAL_ERROR "packaging_args and packaging_verify must both be registered (args=${_checked_args} verify=${_checked_verify})")
 endif()
-message(STATUS "packaging_timeouts: packaging_args and packaging_verify both report TIMEOUT 900")
+message(STATUS "packaging_timeouts: packaging_args reports TIMEOUT 900 and packaging_verify TIMEOUT 1800")
