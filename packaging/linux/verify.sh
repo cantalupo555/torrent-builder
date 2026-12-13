@@ -97,6 +97,15 @@ version_matches() {
     [ "$1" = "$(molded_version "$2")" ] || { [ -n "$base" ] && [ "$1" = "$base" ]; }
 }
 
+# Sibling channels compare molded bases only, mirroring the filename
+# cross-check contract: build metadata may differ between formats, so a
+# full-form metadata version with a different suffix still agrees.
+version_bases_match() {
+    local base
+    base="$(molded_base_version "$1")"
+    [ -n "$base" ] && [ "$base" = "$(molded_base_version "$2")" ]
+}
+
 # Expected form for error messages: the molded full version, plus the molded
 # base when build metadata makes them differ.
 expected_version_desc() {
@@ -196,8 +205,42 @@ case "$deb_base" in
     torrent_builder_*_linux_*.deb)
         DEB_VERSION_IN_NAME="${deb_base#torrent_builder_}"
         DEB_VERSION_IN_NAME="${DEB_VERSION_IN_NAME%_linux_*}"
+        if [ -z "$DEB_VERSION_IN_NAME" ]; then
+            echo "error: $deb_base carries an empty version in its file name" >&2
+            exit 1
+        fi
         ;;
 esac
+RPM_ARCH_EXPECTED=""
+RPM_VERSION_IN_NAME=""
+if [ -n "$RPM" ]; then
+    rpm_base="$(basename "$RPM")"
+    case "$rpm_base" in
+        *_linux_*.rpm)
+            rpm_arch_token="${rpm_base%.rpm}"
+            rpm_arch_token="${rpm_arch_token##*_linux_}"
+            case "$rpm_arch_token" in
+                amd64) RPM_ARCH_EXPECTED=x86_64 ;;
+                arm64) RPM_ARCH_EXPECTED=aarch64 ;;
+                *)
+                    echo "error: unsupported architecture '$rpm_arch_token' in $rpm_base (expected amd64 or arm64)" >&2
+                    exit 1
+                    ;;
+            esac
+            ;;
+    esac
+    case "$rpm_base" in
+        torrent_builder_*_linux_*.rpm)
+            RPM_VERSION_IN_NAME="${rpm_base#torrent_builder_}"
+            RPM_VERSION_IN_NAME="${RPM_VERSION_IN_NAME%_linux_*}"
+            if [ -z "$RPM_VERSION_IN_NAME" ]; then
+                echo "error: $rpm_base carries an empty version in its file name" >&2
+                exit 1
+            fi
+            ;;
+    esac
+fi
+
 if [ -n "$DEB_ARCH_EXPECTED" ]; then
     DEB_ARCH="$(dpkg-deb -f "$DEB" Architecture)"
     if [ "$DEB_ARCH" != "$DEB_ARCH_EXPECTED" ]; then
@@ -231,35 +274,27 @@ if [ -n "$DEB_VERSION_IN_NAME" ]; then
         exit 1
     fi
 fi
-
-RPM_ARCH_EXPECTED=""
-RPM_VERSION_IN_NAME=""
-if [ -n "$RPM" ]; then
-    rpm_base="$(basename "$RPM")"
-    case "$rpm_base" in
-        *_linux_*.rpm)
-            rpm_arch_token="${rpm_base%.rpm}"
-            rpm_arch_token="${rpm_arch_token##*_linux_}"
-            case "$rpm_arch_token" in
-                amd64) RPM_ARCH_EXPECTED=x86_64 ;;
-                arm64) RPM_ARCH_EXPECTED=aarch64 ;;
-                *)
-                    echo "error: unsupported architecture '$rpm_arch_token' in $rpm_base (expected amd64 or arm64)" >&2
-                    exit 1
-                    ;;
-            esac
-            ;;
-    esac
-    case "$rpm_base" in
-        torrent_builder_*_linux_*.rpm)
-            RPM_VERSION_IN_NAME="${rpm_base#torrent_builder_}"
-            RPM_VERSION_IN_NAME="${RPM_VERSION_IN_NAME%_linux_*}"
-            ;;
-    esac
+# Sibling channel: an unnamed deb still has to agree with the RPM name.
+if [ -z "$DEB_VERSION_IN_NAME" ] && [ -n "$RPM_VERSION_IN_NAME" ]; then
+    if [ -z "$DEB_VERSION" ]; then
+        DEB_VERSION="$(dpkg-deb -f "$DEB" Version)"
+    fi
+    if ! version_bases_match "$DEB_VERSION" "$RPM_VERSION_IN_NAME"; then
+        echo "error: $DEB declares version '$DEB_VERSION', expected $(molded_base_version "$RPM_VERSION_IN_NAME") from its file name" >&2
+        exit 1
+    fi
 fi
+
 if [ -z "${EXPECTED_PACKAGE_VERSION:-}" ] && [ -n "$RPM_VERSION_IN_NAME" ]; then
     EXPECTED_PACKAGE_VERSION="$(molded_version "$RPM_VERSION_IN_NAME")"
     EXPECTED_PACKAGE_BASE_VERSION="$(molded_base_version "$RPM_VERSION_IN_NAME")"
+fi
+# Mirror the arch fallback: when neither --version nor an RPM file name
+# carries a version, derive the Fedora container expectation (full and
+# base forms) from the deb name.
+if [ -z "${EXPECTED_PACKAGE_VERSION:-}" ] && [ -n "$DEB_VERSION_IN_NAME" ]; then
+    EXPECTED_PACKAGE_VERSION="$(molded_version "$DEB_VERSION_IN_NAME")"
+    EXPECTED_PACKAGE_BASE_VERSION="$(molded_base_version "$DEB_VERSION_IN_NAME")"
 fi
 # The container check compares the RPM metadata version against
 # EXPECTED_PACKAGE_VERSION, which retains molded --version when one is
@@ -366,6 +401,13 @@ if [ -n "$RPM" ]; then
         if [ -n "$RPM_VERSION_IN_NAME" ]; then
             if ! version_matches "$RPM_VERSION" "$RPM_VERSION_IN_NAME"; then
                 echo "error: $RPM declares version '$RPM_VERSION', expected $(expected_version_desc "$RPM_VERSION_IN_NAME") from its file name" >&2
+                exit 1
+            fi
+        fi
+        # Sibling channel: an unnamed RPM still has to agree with the deb name.
+        if [ -z "$RPM_VERSION_IN_NAME" ] && [ -n "$DEB_VERSION_IN_NAME" ]; then
+            if ! version_bases_match "$RPM_VERSION" "$DEB_VERSION_IN_NAME"; then
+                echo "error: $RPM declares version '$RPM_VERSION', expected $(molded_base_version "$DEB_VERSION_IN_NAME") from its file name" >&2
                 exit 1
             fi
         fi

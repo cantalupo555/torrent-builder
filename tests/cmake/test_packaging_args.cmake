@@ -92,7 +92,8 @@ function(expect_usage_contains script description substring)
         message(FATAL_ERROR
             "FAIL: ${description}: stdout does not contain Usage text\n${out}\n${err}")
     endif()
-    if(NOT out MATCHES "${substring}")
+    string(FIND "${out}" "${substring}" match_pos)
+    if(match_pos EQUAL -1)
         message(FATAL_ERROR
             "FAIL: ${description}: stdout does not contain '${substring}'\n${out}\n${err}")
     endif()
@@ -231,6 +232,9 @@ expect_exit_message("${TEST_PACKAGING_SCRIPT}" 1 "expected binary not found"
     "accepts a prerelease version"
     --version 2.0.0-rc1 --arch ${host_arch} --no-build --build-dir /nonexistent-tb-build)
 expect_exit_message("${TEST_PACKAGING_SCRIPT}" 1 "expected binary not found"
+    "accepts an uppercase prerelease version"
+    --version 2.0.0-RC1 --arch ${host_arch} --no-build --build-dir /nonexistent-tb-build)
+expect_exit_message("${TEST_PACKAGING_SCRIPT}" 1 "expected binary not found"
     "accepts build metadata"
     --version 2.0.0+build --arch ${host_arch} --no-build --build-dir /nonexistent-tb-build)
 
@@ -268,7 +272,50 @@ expect_exit_message("${TEST_PACKAGING_SCRIPT}" 1
     "reports 'torrent_builder 9.9.9', expected version 1.0.0"
     "rejects a binary reporting another version"
     --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${stub_dir}")
-execute_process(COMMAND "${TEST_BASH}" -c "rm -rf -- '${stub_dir}'")
+execute_process(COMMAND "${TEST_BASH}" -c 'rm -rf -- "$1"' _ "${stub_dir}")
+
+# A binary printing the correct version but exiting nonzero must fail the
+# packager (set -e on the command substitution) instead of publishing:
+# the error output stays empty, unlike the arch and nfpm rejections.
+set(verfail_setup [=[
+dir="$(mktemp -d "${TMPDIR:-/tmp}/tb-verfail.XXXXXXXX")"
+cat > "$dir/torrent_builder" <<'STUB'
+#!/bin/sh
+printf 'torrent_builder 1.0.0\n'
+exit 1
+STUB
+cat > "$dir/torrent_builder_gui" <<'STUB'
+#!/bin/sh
+printf 'torrent-builder-gui 1.0.0\n'
+exit 0
+STUB
+chmod +x "$dir/torrent_builder" "$dir/torrent_builder_gui"
+printf '%s\n' "$dir"
+]=])
+set(verfail_setup_file "${CMAKE_CURRENT_BINARY_DIR}/tb-verfail-setup.sh")
+file(WRITE "${verfail_setup_file}" "${verfail_setup}")
+execute_process(
+    COMMAND "${TEST_BASH}" "${verfail_setup_file}"
+    OUTPUT_VARIABLE verfail_dir
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE verfail_rc)
+if(NOT verfail_rc EQUAL 0 OR NOT verfail_dir)
+    message(FATAL_ERROR "could not create the version-exit stub tree")
+endif()
+execute_process(
+    COMMAND "${TEST_BASH}" "${TEST_PACKAGING_SCRIPT}"
+        --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${verfail_dir}"
+    WORKING_DIRECTORY "${workdir}"
+    RESULT_VARIABLE verfail_out_rc
+    OUTPUT_VARIABLE verfail_out
+    ERROR_VARIABLE verfail_err)
+string(STRIP "${verfail_err}" verfail_err_stripped)
+if(NOT verfail_out_rc EQUAL 1 OR NOT verfail_err_stripped STREQUAL "")
+    message(FATAL_ERROR
+        "FAIL: rejects a binary exiting nonzero after printing the correct version: expected exit 1 with empty stderr, got ${verfail_out_rc}\n${verfail_out}\n${verfail_err}")
+endif()
+message(STATUS "PASS: rejects a binary exiting nonzero after printing the correct version")
+execute_process(COMMAND "${TEST_BASH}" -c 'rm -rf -- "$1"' _ "${verfail_dir}")
 
 # Architecture cases: a version-correct build tree whose object files report
 # the other architecture, a universal binary, or the other architecture only for
@@ -538,7 +585,7 @@ expect_exit_message("${arch_dir}/run-newline.sh" 2 "must not contain glob charac
     "rejects a newline in --build-dir")
 expect_exit_message("${arch_dir}/run-cr.sh" 2 "must not contain glob characters"
     "rejects a carriage return in --build-dir")
-execute_process(COMMAND "${TEST_BASH}" -c "rm -rf -- '${arch_dir}'")
+execute_process(COMMAND "${TEST_BASH}" -c 'rm -rf -- "$1"' _ "${arch_dir}")
 
 # Rendering case: a fake nfpm captures the generated config and a fake strip
 # records its arguments instead of touching the shell stubs. The assertion
@@ -556,7 +603,7 @@ mkdir -p "$tmp/packager-tmp"
 export TMPDIR="$tmp/packager-tmp"
 export TB_NFPM_CAPTURE="$tmp/nfpm.args"
 build="$tmp/out #1 & a'b c"
-dist="$tmp/dist #&'nested"
+dist="$tmp/dist #&'nested/deeper"
 mkdir -p "$build" "$tmp/bin"
 cat > "$build/torrent_builder" <<STUB
 #!/bin/sh
@@ -607,6 +654,10 @@ if [ -n "$out" ] && [ -n "$pkg" ]; then
     else
         printf '%s\n' "$pkg" > "$out/package.${pkg}"
     fi
+fi
+if [ "${TB_NFPM_FAIL:-0}" = 1 ]; then
+    echo "stub nfpm: failing after writing package" >&2
+    exit 1
 fi
 exit 0
 STUB
@@ -711,9 +762,10 @@ for rendered_line in \
     fi
 done
 binary_mode_count="$(grep -c '^      mode: 0755$' "$tmp/nfpm.yaml" || true)"
+data_mode_count="$(grep -c '^      mode: 0644$' "$tmp/nfpm.yaml" || true)"
 mode_count="$(grep -c '^      mode: ' "$tmp/nfpm.yaml" || true)"
-if [ "$binary_mode_count" != "2" ] || [ "$mode_count" != "7" ]; then
-    echo "FAIL: rendered config mode lines binary0755=$binary_mode_count total=$mode_count (expected 2/7)" >&2
+if [ "$binary_mode_count" != "2" ] || [ "$data_mode_count" != "5" ] || [ "$mode_count" != "7" ]; then
+    echo "FAIL: rendered config mode lines binary0755=$binary_mode_count data0644=$data_mode_count total=$mode_count (expected 2/5/7)" >&2
     cat "$tmp/nfpm.yaml" >&2
     exit 1
 fi
@@ -924,9 +976,28 @@ if ls "$tmp/packager-tmp"/torrent-builder-nfpm.* >/dev/null 2>&1; then
     exit 1
 fi
 
+if TB_NFPM_FAIL=1 PATH="$tmp/bin:$PATH" TB_CAPTURE="$tmp/nfpm-fail.yaml" TB_STRIP_CAPTURE="$tmp/strip-nfpmfail.args" \
+    TB_FAKE_ARCH="$arch" "$script" --version "$version" --arch "$arch" --no-build \
+    --build-dir "$build" --dist-dir "$tmp/dist-nfpmfail" >"$tmp/nfpmfail.log" 2>&1; then
+    echo "FAIL: nfpm-failure run was accepted" >&2
+    cat "$tmp/nfpmfail.log" >&2
+    exit 1
+fi
+grep -Fq "stub nfpm: failing" "$tmp/nfpmfail.log" || {
+    echo "FAIL: nfpm-failure run gave the wrong error" >&2
+    cat "$tmp/nfpmfail.log" >&2
+    exit 1
+}
+if [ -e "$tmp/dist-nfpmfail/torrent_builder_${version}_linux_${arch}.deb" ] || [ -e "$tmp/dist-nfpmfail/torrent_builder_${version}_linux_${arch}.rpm" ] || [ -e "$tmp/dist-nfpmfail/torrent_builder_${version}_linux_${arch}" ]; then
+    echo "FAIL: packages were published despite the nfpm failure" >&2
+    ls -la "$tmp/dist-nfpmfail" >&2 || true
+    exit 1
+fi
+
 mkdir -p "$tmp/bin-cmake"
 cat > "$tmp/bin-cmake/cmake" <<'STUB'
 #!/bin/sh
+printf '== invocation ==\n' >> "$TB_CMAKE_CAPTURE"
 printf '%s\n' "$@" >> "$TB_CMAKE_CAPTURE"
 prev=""
 saw_build=0
@@ -980,6 +1051,24 @@ grep -Fxq -- '-DTB_REQUIRE_GUI=ON' "$tmp/cmake.args" || {
 }
 grep -Fxq -- '--target' "$tmp/cmake.args" && grep -Fxq -- 'torrent_builder' "$tmp/cmake.args" && grep -Fxq -- 'torrent_builder_gui' "$tmp/cmake.args" || {
     echo "FAIL: fake-cmake run did not build both targets" >&2
+    cat "$tmp/cmake.args" >&2
+    exit 1
+}
+if [ "$(grep -cFx -- '== invocation ==' "$tmp/cmake.args" || true)" != "2" ]; then
+    echo "FAIL: fake-cmake was not invoked exactly twice" >&2
+    cat "$tmp/cmake.args" >&2
+    exit 1
+fi
+awk '
+  /^== invocation ==/ { inv++ }
+  inv==1 && $0=="-S"{ s=1 }
+  inv==1 && $0=="-DTB_ENABLE_GUI=ON"{ g=1 }
+  inv==1 && $0=="-DTB_REQUIRE_GUI=ON"{ r=1 }
+  inv==2 && $0=="--build"{ b=1 }
+  inv==2 && $0=="--parallel"{ p=1 }
+  inv==2 && $0=="--target"{ t=1 }
+  END { exit !(inv==2 && s && g && r && b && p && t) }' "$tmp/cmake.args" || {
+    echo "FAIL: fake-cmake required configure/build flags missing or misplaced" >&2
     cat "$tmp/cmake.args" >&2
     exit 1
 }
@@ -1076,6 +1165,8 @@ if(DEFINED TEST_VERIFY_SCRIPT)
     expect_usage("${TEST_VERIFY_SCRIPT}" "verify --help prints usage" --help)
     expect_usage("${TEST_VERIFY_SCRIPT}" "verify -h prints usage" -h)
     expect_usage_contains("${TEST_VERIFY_SCRIPT}" "verify usage documents --deb" "--deb <path>")
+    expect_usage_contains("${TEST_VERIFY_SCRIPT}" "verify usage documents [--rpm <path>]" "[--rpm <path>]")
+    expect_usage_contains("${TEST_VERIFY_SCRIPT}" "verify usage documents [--version <x.y.z>]" "[--version <x.y.z>]")
     expect_usage_contains("${TEST_VERIFY_SCRIPT}" "verify usage documents --skip-containers" "--skip-containers")
     expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "--deb is required" "verify requires --deb")
     expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "requires a value"
@@ -1089,7 +1180,7 @@ if(DEFINED TEST_VERIFY_SCRIPT)
     expect_parser_error("${TEST_VERIFY_SCRIPT}" 2 "unknown argument"
         "verify rejects an unknown argument" --bogus)
     expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "invalid version"
-        "verify rejects glob characters in --version" --deb /tmp/torrent-builder.deb --version '1.0.0+*')
+        "verify rejects glob characters in --version" --deb /tmp/torrent-builder.deb --version "1.0.0+*")
     expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "invalid version"
-        "verify rejects a version with a slash" --deb /tmp/torrent-builder.deb --version '1.0/0')
+        "verify rejects a version with a slash" --deb /tmp/torrent-builder.deb --version "1.0/0")
 endif()
