@@ -254,6 +254,8 @@ elif [ "$fake" = "pe-arm64" ]; then
     echo "PE32+ executable (GUI) Aarch64, for MS Windows"
 elif [ "$fake" = "arm64" ]; then
     echo "ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV)"
+elif [ "$fake" = "unknown" ]; then
+    echo "ELF 64-bit LSB pie executable, RISC-V RVC, version 1 (SYSV)"
 else
     echo "ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)"
 fi
@@ -313,12 +315,34 @@ MSYSTEM=CLANG64 PATH="$dir/bin:$dir/nofilebin" exec "$script" "\$@"
 EOF
 cat > "$dir/run-unknown-uname.sh" <<EOF
 #!/bin/sh
-unset MSYSTEM
-PATH="$dir/badbin:$dir/bin:$dir/nofilebin" exec "$script" "\$@"
+unset MSYSTEM BASH_ENV ENV
+export PATH="$dir/badbin:$dir/bin:$dir/nofilebin"
+exec env -u MSYSTEM -u BASH_ENV "$script" "\$@"
 EOF
 mkdir -p "$dir/cli-only"
 cp "$dir/torrent_builder" "$dir/cli-only/torrent_builder"
 cat > "$dir/run-cli-only.sh" <<EOF
+#!/bin/sh
+PATH="$dir/bin:$dir/nofilebin" TB_FAKE_ARCH="$host_arch" TB_FAKE_GUI_ARCH="$host_arch" exec "$script" "\$@"
+EOF
+cat > "$dir/run-unknown-arch.sh" <<EOF
+#!/bin/sh
+PATH="$dir/bin:$dir/nofilebin" TB_FAKE_ARCH=unknown TB_FAKE_GUI_ARCH="$host_arch" exec "$script" "\$@"
+EOF
+cat > "$dir/run-unknown-gui-arch.sh" <<EOF
+#!/bin/sh
+PATH="$dir/bin:$dir/nofilebin" TB_FAKE_ARCH="$host_arch" TB_FAKE_GUI_ARCH=unknown exec "$script" "\$@"
+EOF
+mkdir -p "$dir/gui-only"
+cp "$dir/torrent_builder_gui" "$dir/gui-only/torrent_builder_gui"
+cat > "$dir/run-gui-only.sh" <<EOF
+#!/bin/sh
+PATH="$dir/bin:$dir/nofilebin" TB_FAKE_ARCH="$host_arch" TB_FAKE_GUI_ARCH="$host_arch" exec "$script" "\$@"
+EOF
+mkdir -p "$dir/nonexec"
+cp "$dir/torrent_builder" "$dir/torrent_builder_gui" "$dir/nonexec/"
+chmod 0644 "$dir/nonexec/torrent_builder"
+cat > "$dir/run-nonexec.sh" <<EOF
 #!/bin/sh
 PATH="$dir/bin:$dir/nofilebin" TB_FAKE_ARCH="$host_arch" TB_FAKE_GUI_ARCH="$host_arch" exec "$script" "\$@"
 EOF
@@ -332,7 +356,15 @@ cat > "$dir/run-brace-close.sh" <<EOF
 #!/bin/sh
 exec "$script" --version 1.0.0 --arch "$host_arch" --no-build --build-dir "out${brace_close}1"
 EOF
-chmod +x "$dir/run.sh" "$dir/run-gui.sh" "$dir/run-universal.sh" "$dir/run-gui-version.sh" "$dir/run-nofile.sh" "$dir/run-pe-arm.sh" "$dir/run-brace.sh" "$dir/run-brace-close.sh" "$dir/run-macho-amd64.sh" "$dir/run-macho-arm64.sh" "$dir/run-mingw64.sh" "$dir/run-unknown-msystem.sh" "$dir/run-unknown-uname.sh" "$dir/run-cli-only.sh"
+cat > "$dir/run-newline.sh" <<EOF
+#!/bin/sh
+exec "$script" --version 1.0.0 --arch "$host_arch" --no-build --build-dir "\$(printf 'out\\0121')"
+EOF
+cat > "$dir/run-cr.sh" <<EOF
+#!/bin/sh
+exec "$script" --version 1.0.0 --arch "$host_arch" --no-build --build-dir "\$(printf 'out\\0151')"
+EOF
+chmod +x "$dir/run.sh" "$dir/run-gui.sh" "$dir/run-universal.sh" "$dir/run-gui-version.sh" "$dir/run-nofile.sh" "$dir/run-pe-arm.sh" "$dir/run-brace.sh" "$dir/run-brace-close.sh" "$dir/run-macho-amd64.sh" "$dir/run-macho-arm64.sh" "$dir/run-mingw64.sh" "$dir/run-unknown-msystem.sh" "$dir/run-unknown-uname.sh" "$dir/run-cli-only.sh" "$dir/run-newline.sh" "$dir/run-cr.sh" "$dir/run-unknown-arch.sh" "$dir/run-unknown-gui-arch.sh" "$dir/run-gui-only.sh" "$dir/run-nonexec.sh"
 mkdir -p "$dir/nofilebin"
 for tool in bash sh cat chmod cp dirname basename mkdir mktemp rm sed tr grep env ls uname; do
     target="$(type -P "$tool" 2>/dev/null || true)"
@@ -402,10 +434,30 @@ expect_exit_message("${arch_dir}/run-cli-only.sh" 1
     "expected binary not found: ${arch_dir}/cli-only/torrent_builder_gui"
     "rejects a build tree without the GUI binary"
     --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}/cli-only")
+expect_exit_message("${arch_dir}/run-unknown-arch.sh" 1
+    "torrent_builder is not an ${host_arch} binary"
+    "rejects a build tree whose file description names no known architecture"
+    --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}")
+expect_exit_message("${arch_dir}/run-unknown-gui-arch.sh" 1
+    "torrent_builder_gui is not an ${host_arch} binary"
+    "rejects a GUI binary whose file description names no known architecture"
+    --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}")
+expect_exit_message("${arch_dir}/run-gui-only.sh" 1
+    "expected binary not found: ${arch_dir}/gui-only/torrent_builder"
+    "rejects a build tree without the CLI binary"
+    --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}/gui-only")
+expect_exit_message("${arch_dir}/run-nonexec.sh" 1
+    "expected binary not found: ${arch_dir}/nonexec/torrent_builder"
+    "rejects a build tree whose CLI binary is not executable"
+    --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}/nonexec")
 expect_exit_message("${arch_dir}/run-brace.sh" 2 "must not contain glob characters"
     "rejects { in --build-dir")
 expect_exit_message("${arch_dir}/run-brace-close.sh" 2 "must not contain glob characters"
     "rejects } in --build-dir")
+expect_exit_message("${arch_dir}/run-newline.sh" 2 "must not contain glob characters"
+    "rejects a newline in --build-dir")
+expect_exit_message("${arch_dir}/run-cr.sh" 2 "must not contain glob characters"
+    "rejects a carriage return in --build-dir")
 execute_process(COMMAND "${TEST_BASH}" -c "rm -rf -- '${arch_dir}'")
 
 # Rendering case: a fake nfpm captures the generated config and a fake strip
@@ -420,6 +472,8 @@ set -e
 script="$1"; arch="$2"; version="${3:-1.0.0}"; cli_version="${4:-$version}"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/tb-render.XXXXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/packager-tmp"
+export TMPDIR="$tmp/packager-tmp"
 build="$tmp/out #1 & a'b c"
 mkdir -p "$build" "$tmp/bin"
 cat > "$build/torrent_builder" <<STUB
@@ -449,6 +503,10 @@ done
 STUB
 cat > "$tmp/bin/nfpm" <<'STUB'
 #!/bin/sh
+if [ "${1:-}" != "package" ]; then
+    echo "stub nfpm: expected package subcommand, got: $*" >&2
+    exit 1
+fi
 out=""
 pkg=""
 while [ $# -gt 0 ]; do
@@ -505,6 +563,11 @@ for fmt in deb rpm; do
         exit 1
     fi
 done
+if ls "$tmp/packager-tmp"/torrent-builder-nfpm.* >/dev/null 2>&1; then
+    echo "FAIL: packager left a torrent-builder-nfpm.* temp dir behind" >&2
+    ls -la "$tmp/packager-tmp" >&2
+    exit 1
+fi
 for rendered_dep in \
   '  - libc6 (>= 2.39)' \
   '  - libstdc++6 (>= 13)' \
@@ -515,6 +578,7 @@ for rendered_dep in \
   '  - libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10)' \
   '  - libssl3t64 | libssl3' \
   '  - libxcb-cursor0t64 | libxcb-cursor0' \
+  '  - libyaml-cpp0.8' \
   '  - curl' \
   '      - glibc >= 2.39' \
   '      - libstdc++ >= 13' \
@@ -527,6 +591,7 @@ for rendered_dep in \
   '      - libssl.so.3()(64bit)' \
   '      - libcrypto.so.3()(64bit)' \
   '      - libxcb-cursor.so.0()(64bit)' \
+  '      - libyaml-cpp.so.0.8()(64bit)' \
   '      - curl' \
 ; do
     if ! grep -Fxq -- "$rendered_dep" "$tmp/nfpm.yaml"; then
@@ -550,11 +615,30 @@ for rendered_dst in \
         exit 1
     fi
 done
+for rendered_line in \
+  'name: torrent-builder' \
+  'contents:' \
+  'overrides:' \
+  '  rpm:' \
+; do
+    if ! grep -Fxq -- "$rendered_line" "$tmp/nfpm.yaml"; then
+        echo "FAIL: rendered config does not contain line: $rendered_line" >&2
+        cat "$tmp/nfpm.yaml" >&2
+        exit 1
+    fi
+done
+binary_mode_count="$(grep -c '^      mode: 0755$' "$tmp/nfpm.yaml" || true)"
+mode_count="$(grep -c '^      mode: ' "$tmp/nfpm.yaml" || true)"
+if [ "$binary_mode_count" != "2" ] || [ "$mode_count" != "7" ]; then
+    echo "FAIL: rendered config mode lines binary0755=$binary_mode_count total=$mode_count (expected 2/7)" >&2
+    cat "$tmp/nfpm.yaml" >&2
+    exit 1
+fi
 deb_dep_count="$(sed -n '/^depends:/,/^overrides:/p' "$tmp/nfpm.yaml" | grep -c '^  - ' || true)"
 rpm_dep_count="$(sed -n '/^overrides:/,/^contents:/p' "$tmp/nfpm.yaml" | grep -c '^      - ' || true)"
 dst_count="$(grep -c '^    dst: ' "$tmp/nfpm.yaml" || true)"
-if [ "$deb_dep_count" != "10" ] || [ "$rpm_dep_count" != "12" ] || [ "$dst_count" != "7" ]; then
-    echo "FAIL: rendered config section counts deb=$deb_dep_count rpm=$rpm_dep_count dst=$dst_count (expected 10/12/7)" >&2
+if [ "$deb_dep_count" != "11" ] || [ "$rpm_dep_count" != "13" ] || [ "$dst_count" != "7" ]; then
+    echo "FAIL: rendered config section counts deb=$deb_dep_count rpm=$rpm_dep_count dst=$dst_count (expected 11/13/7)" >&2
     cat "$tmp/nfpm.yaml" >&2
     exit 1
 fi
@@ -717,6 +801,36 @@ if [ ! -f "$tmp/dist-nostrip/torrent_builder_${version}_linux_${arch}.deb" ]; th
     exit 1
 fi
 
+mkdir -p "$tmp/bin-stripfail"
+cp "$tmp/bin/nfpm" "$tmp/bin/file" "$tmp/bin-stripfail/"
+cat > "$tmp/bin-stripfail/strip" <<'STUB'
+#!/bin/sh
+echo "fake strip: failing" >&2
+exit 1
+STUB
+chmod +x "$tmp/bin-stripfail/strip"
+if PATH="$tmp/bin-stripfail:$tmp/farm" TB_CAPTURE="$tmp/nfpm-stripfail.yaml" TB_STRIP_CAPTURE="$tmp/strip-fail.args" \
+    TB_FAKE_ARCH="$arch" "$script" --version "$version" --arch "$arch" --no-build \
+    --build-dir "$build" --dist-dir "$tmp/dist-stripfail" >"$tmp/stripfail.log" 2>&1; then
+    echo "FAIL: failing-strip run was accepted" >&2
+    cat "$tmp/stripfail.log" >&2
+    exit 1
+fi
+grep -Fq "fake strip: failing" "$tmp/stripfail.log" || {
+    echo "FAIL: failing-strip run gave the wrong error" >&2
+    cat "$tmp/stripfail.log" >&2
+    exit 1
+}
+if [ -s "$tmp/nfpm-stripfail.yaml" ]; then
+    echo "FAIL: nfpm ran even though strip failed" >&2
+    exit 1
+fi
+if ls "$tmp/packager-tmp"/torrent-builder-nfpm.* >/dev/null 2>&1; then
+    echo "FAIL: failing-strip run left a torrent-builder-nfpm.* temp dir behind" >&2
+    ls -la "$tmp/packager-tmp" >&2
+    exit 1
+fi
+
 mkdir -p "$tmp/bin-cmake"
 cat > "$tmp/bin-cmake/cmake" <<'STUB'
 #!/bin/sh
@@ -758,6 +872,16 @@ grep -Fxq -- '-DCMAKE_BUILD_TYPE=Release' "$tmp/cmake.args" || {
 }
 grep -Fxq -- "-DTORRENT_BUILDER_VERSION=${version}" "$tmp/cmake.args" || {
     echo "FAIL: fake-cmake run did not forward the version" >&2
+    cat "$tmp/cmake.args" >&2
+    exit 1
+}
+grep -Fxq -- '-DTB_ENABLE_GUI=ON' "$tmp/cmake.args" || {
+    echo "FAIL: fake-cmake run did not enable the GUI" >&2
+    cat "$tmp/cmake.args" >&2
+    exit 1
+}
+grep -Fxq -- '-DTB_REQUIRE_GUI=ON' "$tmp/cmake.args" || {
+    echo "FAIL: fake-cmake run did not require the GUI" >&2
     cat "$tmp/cmake.args" >&2
     exit 1
 }
@@ -869,4 +993,8 @@ if(DEFINED TEST_VERIFY_SCRIPT)
         "verify rejects an option as the --deb value" --deb --skip-containers)
     expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "unknown argument"
         "verify rejects an unknown argument" --bogus)
+    expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "invalid version"
+        "verify rejects glob characters in --version" --deb /tmp/torrent-builder.deb --version '1.0.0+*')
+    expect_exit_message("${TEST_VERIFY_SCRIPT}" 2 "invalid version"
+        "verify rejects a version with a slash" --deb /tmp/torrent-builder.deb --version '1.0/0')
 endif()

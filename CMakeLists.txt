@@ -251,11 +251,13 @@ if(TARGET torrent_builder_gui AND UNIX AND NOT APPLE)
     add_test(NAME gui_version
         COMMAND ${CMAKE_COMMAND}
             "-DTEST_GUI_BIN=$<TARGET_FILE:torrent_builder_gui>"
+            "-DTEST_GUI_EXPECTED_VERSION=${TORRENT_BUILDER_DISPLAY_VERSION}"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_gui_version.cmake)
     set_tests_properties(gui_version PROPERTIES TIMEOUT 30)
     add_test(NAME gui_version_after_smoke_arg
         COMMAND ${CMAKE_COMMAND}
             "-DTEST_GUI_BIN=$<TARGET_FILE:torrent_builder_gui>"
+            "-DTEST_GUI_EXPECTED_VERSION=${TORRENT_BUILDER_DISPLAY_VERSION}"
             "-DTEST_GUI_ARGS=--smoke-test;--version"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_gui_version.cmake)
     set_tests_properties(gui_version_after_smoke_arg PROPERTIES TIMEOUT 30)

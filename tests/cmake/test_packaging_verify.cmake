@@ -17,6 +17,7 @@ trap 'rm -rf "$tmp"' EXIT
 bin="$tmp/bin"
 docker_bin="$tmp/docker-bin"
 mkdir -p "$bin" "$docker_bin"
+: > "$tmp/order.args"
 deb="$tmp/torrent-builder.deb"
 rpm="$tmp/torrent-builder.rpm"
 : > "$deb"
@@ -38,7 +39,7 @@ cat > "$contents" <<'EOF'
 EOF
 
 cat > "$deps" <<'EOF'
-libc6 (>= 2.39), libstdc++6 (>= 13), libqt6widgets6t64 | libqt6widgets6, libqt6gui6t64 | libqt6gui6, libqt6core6t64 | libqt6core6, libqt6dbus6t64 | libqt6dbus6, libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10), libssl3t64 | libssl3, libxcb-cursor0t64 | libxcb-cursor0, curl
+libc6 (>= 2.39), libstdc++6 (>= 13), libqt6widgets6t64 | libqt6widgets6, libqt6gui6t64 | libqt6gui6, libqt6core6t64 | libqt6core6, libqt6dbus6t64 | libqt6dbus6, libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10), libssl3t64 | libssl3, libxcb-cursor0t64 | libxcb-cursor0, libyaml-cpp0.8, curl
 EOF
 
 cat > "$rpm_deps" <<'EOF'
@@ -53,17 +54,18 @@ rb_libtorrent >= 2.0.10
 libssl.so.3()(64bit)
 libcrypto.so.3()(64bit)
 libxcb-cursor.so.0()(64bit)
+libyaml-cpp.so.0.8()(64bit)
 curl
 EOF
 
 cat > "$rpm_files" <<'EOF'
-/usr/bin/torrent_builder
-/usr/bin/torrent_builder_gui
-/usr/share/applications/torrent-builder.desktop
-/usr/share/icons/hicolor/scalable/apps/torrent-builder.svg
-/usr/share/icons/hicolor/256x256/apps/torrent-builder.png
-/usr/share/doc/torrent-builder/README.md
-/usr/share/doc/torrent-builder/copyright
+-rwxr-xr-x 1 root root 123 2026-01-01 00:00 /usr/bin/torrent_builder
+-rwxr-xr-x 1 root root 123 2026-01-01 00:00 /usr/bin/torrent_builder_gui
+-rw-r--r-- 1 root root 123 2026-01-01 00:00 /usr/share/applications/torrent-builder.desktop
+-rw-r--r-- 1 root root 123 2026-01-01 00:00 /usr/share/icons/hicolor/scalable/apps/torrent-builder.svg
+-rw-r--r-- 1 root root 123 2026-01-01 00:00 /usr/share/icons/hicolor/256x256/apps/torrent-builder.png
+-rw-r--r-- 1 root root 123 2026-01-01 00:00 /usr/share/doc/torrent-builder/README.md
+-rw-r--r-- 1 root root 123 2026-01-01 00:00 /usr/share/doc/torrent-builder/copyright
 EOF
 
 script_dir="$(dirname "$script")"
@@ -88,7 +90,7 @@ case "$1" in
         case "${3:-}" in
             Depends) cat "${TB_DEPS:?}" ;;
             Architecture) printf '%s\n' "${TB_DEB_ARCH:-amd64}" ;;
-            Version) printf '%s\n' "${TB_DEB_VERSION:-1.0.0}" ;;
+            Version) printf '%s\n' "${TB_DEB_VERSION-1.0.0}" ;;
             Package) printf '%s\n' "${TB_DEB_NAME:-torrent-builder}" ;;
             *) exit 1 ;;
         esac
@@ -103,9 +105,12 @@ case "$1" in
     -qpR)
         [ "$(basename "${2:-missing}")" = "${TB_RPM_BASENAME:-torrent-builder.rpm}" ] || exit 1
         cat "${TB_RPM_DEPS:?}" ;;
-    -qlp)
+    -qlpv)
         [ "$(basename "${2:-missing}")" = "${TB_RPM_BASENAME:-torrent-builder.rpm}" ] || exit 1
         cat "${TB_RPM_FILES:?}" ;;
+    -qlp)
+        echo "stub rpm: expected -qlpv for verbose contents" >&2
+        exit 1 ;;
     -qp)
         [ "$(basename "${4:-missing}")" = "${TB_RPM_BASENAME:-torrent-builder.rpm}" ] || exit 1
         rpm_out=""
@@ -149,15 +154,21 @@ case "$image" in
     fedora*) version="${TB_FEDORA_CLI_VERSION:-${TB_FAKE_CLI_VERSION:-1.0.0}}" ;;
     *) version="${TB_FAKE_CLI_VERSION:-1.0.0}" ;;
 esac
+case "$image" in
+    fedora*) gui_version="${TB_FEDORA_GUI_VERSION:-${TB_FAKE_GUI_VERSION:-$version}}" ;;
+    *) gui_version="${TB_FAKE_GUI_VERSION:-$version}" ;;
+esac
 mkdir -p "$TB_DOCKER_BIN"
 cat > "$TB_DOCKER_BIN/apt-get" <<'X'
 #!/bin/sh
 printf '%s\n' "$@" >> "${TB_APT_CAPTURE:-/dev/null}"
+printf 'apt-get %s\n' "$*" >> "${TB_ORDER_CAPTURE:-/dev/null}"
 exit 0
 X
 cat > "$TB_DOCKER_BIN/dnf" <<'X'
 #!/bin/sh
 printf '%s\n' "$@" >> "${TB_DNF_CAPTURE:-/dev/null}"
+printf 'dnf %s\n' "$*" >> "${TB_ORDER_CAPTURE:-/dev/null}"
 exit 0
 X
 cat > "$TB_DOCKER_BIN/rpm" <<'X'
@@ -166,9 +177,12 @@ case "$1" in
     -qpR)
         [ "$(basename "${2:-missing}")" = "torrent-builder.rpm" ] || exit 1
         cat "${TB_CONTAINER_RPM_DEPS:?}" ;;
-    -qlp)
+    -qlpv)
         [ "$(basename "${2:-missing}")" = "torrent-builder.rpm" ] || exit 1
         cat "${TB_CONTAINER_RPM_FILES:?}" ;;
+    -qlp)
+        echo "stub rpm: expected -qlpv for verbose contents" >&2
+        exit 1 ;;
     -qp)
         [ "$(basename "${4:-missing}")" = "torrent-builder.rpm" ] || exit 1
         out=""
@@ -193,21 +207,31 @@ X
 cat > "$TB_DOCKER_BIN/torrent_builder_gui" <<'X'
 #!/bin/sh
 printf '%s\n' "$*" >> "${TB_SMOKE_CAPTURE:-/dev/null}"
-if [ "${TB_GUI_FAIL:-0}" = 1 ]; then
-    exit 1
-fi
+case "${1:-}" in
+    --version)
+        printf 'gui-version\n' >> "${TB_ORDER_CAPTURE:-/dev/null}"
+        printf 'torrent-builder-gui %s\r\n' "${TB_GUI_VERSION:-1.0.0}"
+        ;;
+    *)
+        printf 'gui %s\n' "$*" >> "${TB_ORDER_CAPTURE:-/dev/null}"
+        if [ "${TB_GUI_FAIL:-0}" = 1 ]; then
+            exit 1
+        fi
+        ;;
+esac
 exit 0
 X
 cat > "$TB_DOCKER_BIN/torrent_builder" <<'X'
 #!/bin/sh
 [ "${1:-}" = "--version" ] || { echo "stub torrent_builder: expected --version, got: $*" >&2; exit 1; }
-printf 'torrent_builder %s\n' "${TB_FAKE_CLI_VERSION:-1.0.0}"
+printf 'cli-version\n' >> "${TB_ORDER_CAPTURE:-/dev/null}"
+printf 'torrent_builder %s\r\n' "${TB_FAKE_CLI_VERSION:-1.0.0}"
 X
 chmod +x "$TB_DOCKER_BIN"/*
 case "$image" in
     fedora*) if [ -n "${TB_FEDORA_GUI_FAIL:-}" ]; then envs+=("TB_GUI_FAIL=${TB_FEDORA_GUI_FAIL}"); fi ;;
 esac
-env PATH="$TB_DOCKER_BIN:$PATH" TB_FAKE_CLI_VERSION="$version" "${envs[@]}" bash -c "$container_script"
+env PATH="$TB_DOCKER_BIN:$PATH" TB_FAKE_CLI_VERSION="$version" TB_GUI_VERSION="$gui_version" "${envs[@]}" bash -c "$container_script"
 STUB
 
 chmod +x "$bin/dpkg-deb" "$bin/rpm" "$bin/docker"
@@ -275,7 +299,7 @@ run_verify() {
         TB_DEB_ARCH="${TB_DEB_ARCH:-amd64}" \
         TB_DEB_BASENAME="$deb_basename" \
         TB_RPM_BASENAME="$rpm_basename" \
-        TB_DEB_VERSION="${TB_DEB_VERSION:-1.0.0}" \
+        TB_DEB_VERSION="${TB_DEB_VERSION-1.0.0}" \
         TB_RPM_ARCH="${TB_RPM_ARCH:-x86_64}" \
         TB_RPM_VERSION="${TB_RPM_VERSION:-1.0.0}" \
         TB_CONTAINER_RPM_ARCH="${TB_CONTAINER_RPM_ARCH:-}" \
@@ -288,6 +312,9 @@ run_verify() {
         TB_DOCKER_BIN="$docker_bin" \
         TB_FAKE_CLI_VERSION="${TB_FAKE_CLI_VERSION:-1.0.0}" \
         TB_FEDORA_CLI_VERSION="${TB_FEDORA_CLI_VERSION:-}" \
+        TB_FAKE_GUI_VERSION="${TB_FAKE_GUI_VERSION:-}" \
+        TB_FEDORA_GUI_VERSION="${TB_FEDORA_GUI_VERSION:-}" \
+        TB_ORDER_CAPTURE="$tmp/order.args" \
         TB_GUI_FAIL="${TB_GUI_FAIL:-0}" \
         TB_FEDORA_GUI_FAIL="${TB_FEDORA_GUI_FAIL:-}" \
         TB_DEB_NAME="${TB_DEB_NAME:-torrent-builder}" \
@@ -347,6 +374,14 @@ sed 's/, curl$/, libcurl4t64/' "$deps" > "$tmp/deps-substring"
 TB_DEPS="$tmp/deps-substring" EXPECT_MSG="dependency 'curl' missing from" \
     run_verify 1 "does not accept libcurl as curl" --deb "$deb" --skip-containers
 
+sed 's/, libyaml-cpp0\.8, curl$/, curl/' "$deps" > "$tmp/deps-missing-yaml"
+TB_DEPS="$tmp/deps-missing-yaml" EXPECT_MSG="dependency 'libyaml-cpp0.8' missing from" \
+    run_verify 1 "rejects a missing libyaml-cpp0.8 dependency" --deb "$deb" --skip-containers
+
+grep -vxF 'libyaml-cpp.so.0.8()(64bit)' "$rpm_deps" > "$tmp/rpm-deps-missing-yaml"
+TB_RPM_DEPS="$tmp/rpm-deps-missing-yaml" EXPECT_MSG="dependency 'libyaml-cpp.so.0.8()(64bit)' missing from" \
+    run_verify 1 "rejects a missing libyaml-cpp RPM dependency" --deb "$deb" --rpm "$rpm" --skip-containers
+
 grep -v 'libcrypto.so.3' "$rpm_deps" > "$tmp/rpm-deps-missing"
 TB_RPM_DEPS="$tmp/rpm-deps-missing" EXPECT_MSG="dependency 'libcrypto.so.3()(64bit)' missing from" \
     run_verify 1 "rejects a missing RPM dependency" --deb "$deb" --rpm "$rpm" --skip-containers
@@ -366,7 +401,7 @@ TB_RPM_FILES="$tmp/rpm-files-missing" EXPECT_MSG="/usr/share/doc/torrent-builder
 sed '\|\./usr/bin/torrent_builder$|d' "$contents" > "$tmp/contents-missing-cli"
 TB_CONTENTS="$tmp/contents-missing-cli" EXPECT_MSG="./usr/bin/torrent_builder missing from" run_verify 1 "rejects a missing CLI path" --deb "$deb" --skip-containers
 
-grep -vxF '/usr/bin/torrent_builder' "$rpm_files" > "$tmp/rpm-files-missing-cli"
+grep -v '/usr/bin/torrent_builder$' "$rpm_files" > "$tmp/rpm-files-missing-cli"
 TB_RPM_FILES="$tmp/rpm-files-missing-cli" EXPECT_MSG="/usr/bin/torrent_builder missing from" run_verify 1 "rejects a missing RPM CLI path" --deb "$deb" --rpm "$rpm" --skip-containers
 
 sed 's/libtorrent-rasterbar2\.0t64 (>= 2\.0\.10) | libtorrent-rasterbar2\.0 (>= 2\.0\.10)/libtorrent-rasterbar2.0t64 | libtorrent-rasterbar2.0/' "$deps" > "$tmp/deps-unversioned"
@@ -376,7 +411,7 @@ sed 's/, libxcb-cursor0t64 | libxcb-cursor0//' "$deps" > "$tmp/deps-missing-xcb"
 TB_DEPS="$tmp/deps-missing-xcb" EXPECT_MSG="dependency 'libxcb-cursor0t64 | libxcb-cursor0' missing from" run_verify 1 "rejects a missing libxcb-cursor0 dependency" --deb "$deb" --skip-containers
 
 sed 's/^curl$/libcurl/' "$rpm_deps" > "$tmp/rpm-deps-superstring"
-grep -v '^/usr/bin/torrent_builder$' "$rpm_files" > "$tmp/rpm-files-nocli"
+grep -v '/usr/bin/torrent_builder$' "$rpm_files" > "$tmp/rpm-files-nocli"
 
 sed 's/libstdc++6 (>= 13), //' "$deps" > "$tmp/deps-missing-libstdcxx"
 TB_DEPS="$tmp/deps-missing-libstdcxx" EXPECT_MSG="dependency 'libstdc++6 (>= 13)' missing from" run_verify 1 "rejects a deb without the libstdc++6 floor" --deb "$deb" --skip-containers
@@ -411,6 +446,15 @@ TB_CONTENTS="$tmp/contents-groupx" EXPECT_MSG="not owner-executable" run_verify 
 sed 's|^-rwxr-xr-x \(.*\./usr/bin/torrent_builder$\)|-rw-r--r-x \1|' "$contents" > "$tmp/contents-otherx"
 TB_CONTENTS="$tmp/contents-otherx" EXPECT_MSG="not owner-executable" run_verify 1 "rejects an other-only executable CLI in the deb" --deb "$deb" --skip-containers
 
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rw-r--r-- \1|' "$rpm_files" > "$tmp/rpm-files-nonexec"
+TB_RPM_FILES="$tmp/rpm-files-nonexec" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a non-executable CLI in the RPM" --deb "$deb" --rpm "$rpm" --skip-containers
+
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder_gui$\)|-rw-r--r-- \1|' "$rpm_files" > "$tmp/rpm-files-nonexec-gui"
+TB_RPM_FILES="$tmp/rpm-files-nonexec-gui" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a non-executable GUI in the RPM" --deb "$deb" --rpm "$rpm" --skip-containers
+
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rwx------ \1|' "$rpm_files" > "$tmp/rpm-files-ownerx"
+TB_RPM_FILES="$tmp/rpm-files-ownerx" run_verify 0 "accepts an owner-only executable CLI in the RPM" --deb "$deb" --rpm "$rpm" --skip-containers
+
 cp "$deb" "$tmp/torrent_builder_1.0.0_linux_amd64.deb"
 cp "$rpm" "$tmp/torrent_builder_2.0.0_linux_amd64.rpm"
 TB_DEB_VERSION=1.0.0 TB_RPM_VERSION=2.0.0 EXPECT_MSG="disagree on version" \
@@ -422,6 +466,29 @@ TB_RPM_ARCH=aarch64 TB_RPM_VERSION=1.0.0 EXPECT_MSG="disagree on architecture" \
     run_verify 1 "rejects deb/rpm file names that disagree on architecture" \
     --deb "$tmp/torrent_builder_1.0.0_linux_amd64.deb" --rpm "$tmp/torrent_builder_1.0.0_linux_arm64.rpm" --skip-containers
 
+cp "$deb" "$tmp/torrent_builder_1.0.0_linux_riscv64.deb"
+EXPECT_MSG="unsupported architecture 'riscv64'" \
+    run_verify 1 "rejects a deb with an unsupported arch token" \
+    --deb "$tmp/torrent_builder_1.0.0_linux_riscv64.deb" --skip-containers
+
+cp "$rpm" "$tmp/torrent_builder_1.0.0_linux_riscv64.rpm"
+EXPECT_MSG="unsupported architecture 'riscv64'" \
+    run_verify 1 "rejects an rpm with an unsupported arch token" \
+    --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0_linux_riscv64.rpm" --skip-containers
+
+cp "$deb" "$tmp/torrent_builder_1.0.0_linux_.deb"
+EXPECT_MSG="unsupported architecture" \
+    run_verify 1 "rejects a deb with an empty arch token" \
+    --deb "$tmp/torrent_builder_1.0.0_linux_.deb" --skip-containers
+
+cp "$rpm" "$tmp/torrent_builder_1.0.0_linux_.rpm"
+EXPECT_MSG="unsupported architecture" \
+    run_verify 1 "rejects an rpm with an empty arch token" \
+    --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0_linux_.rpm" --skip-containers
+
+cp "$deb" "$tmp/torrent_builder_+build_linux_amd64.deb"
+TB_DEB_VERSION= EXPECT_MSG="from its file name" run_verify 1 "rejects a deb with an empty version and a build-metadata-only name" --deb "$tmp/torrent_builder_+build_linux_amd64.deb" --skip-containers
+
 cp "$rpm" "$tmp/torrent_builder_1.0.0_linux_amd64.rpm"
 TB_DEB_VERSION=1.0.0 TB_RPM_VERSION=1.0.0 \
     run_verify 0 "accepts matching amd64 deb/rpm file names" \
@@ -429,8 +496,14 @@ TB_DEB_VERSION=1.0.0 TB_RPM_VERSION=1.0.0 \
 
 cp "$deb" "$tmp/torrent_builder_1.0.0+adb_linux_amd64.deb"
 cp "$rpm" "$tmp/torrent_builder_1.0.0+rpm_linux_amd64.rpm"
-run_verify 0 "skips the filename cross-check for build-metadata names" \
+run_verify 0 "accepts build-metadata file names with matching bases" \
     --deb "$tmp/torrent_builder_1.0.0+adb_linux_amd64.deb" --rpm "$tmp/torrent_builder_1.0.0+rpm_linux_amd64.rpm" --skip-containers
+
+cp "$deb" "$tmp/torrent_builder_2.0.0+build_linux_amd64.deb"
+cp "$rpm" "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm"
+TB_DEB_VERSION=2.0.0 TB_RPM_VERSION=1.0.0 EXPECT_MSG="disagree on version" \
+    run_verify 1 "rejects build-metadata file names that disagree on base version" \
+    --deb "$tmp/torrent_builder_2.0.0+build_linux_amd64.deb" --rpm "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm" --skip-containers
 
 EXPECT_MSG="deb not found" \
     run_verify 1 "rejects a missing deb" --deb "$tmp/not-there.deb" --skip-containers
@@ -438,9 +511,21 @@ EXPECT_MSG="deb not found" \
 EXPECT_MSG="rpm not found" run_verify 1 "rejects a missing rpm" --deb "$deb" --rpm "$tmp/not-there.rpm" --skip-containers
 
 TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 EXPECT_MSG="rpm is not installed" run_verify 1 "requires the rpm tool when skipping containers" --deb "$deb" --rpm "$rpm" --skip-containers
+: > "$tmp/docker.args"
 TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 run_verify 0 "validates the rpm inside the container on an rpm-less host" --deb "$deb" --rpm "$rpm"
+if grep -q -- '--platform' "$tmp/docker.args"; then
+    echo "FAIL: unnamed packages passed a --platform token to docker" >&2
+    cat "$tmp/docker.args" >&2
+    exit 1
+fi
+if [ "$(grep -c '^run --rm -v ' "$tmp/docker.args" || true)" != "2" ]; then
+    echo "FAIL: unnamed-package docker runs must pass -v immediately after --rm (no platform token or empty quoted flag)" >&2
+    cat "$tmp/docker.args" >&2
+    exit 1
+fi
 TB_BIN_DIR="$no_dpkg_bin" TB_MINIMAL_PATH=1 EXPECT_MSG="dpkg-deb is required to inspect the package" run_verify 1 "requires dpkg-deb" --deb "$deb" --skip-containers
 TB_BIN_DIR="$no_docker_bin" TB_MINIMAL_PATH=1 EXPECT_MSG="docker is required for the install smoke tests" run_verify 1 "requires docker when containers run" --deb "$deb" --rpm "$rpm" --version 1.0.0
+TB_BIN_DIR="$no_docker_bin" TB_MINIMAL_PATH=1 run_verify 0 "does not require docker when containers are skipped" --deb "$deb" --rpm "$rpm" --skip-containers
 if ! grep -qxF -- 'install' "$tmp/dnf.args"; then
     echo "FAIL: the rpm-less host case did not validate via dnf install inside the container" >&2
     cat "$tmp/dnf.args" >&2
@@ -462,7 +547,14 @@ cp "$deb" "$tmp/torrent_builder_9.9.9_linux_amd64.deb"
 EXPECT_MSG="declares version '1.0.0', expected 9.9.9 from its file name" run_verify 1 "rejects a deb whose file name lies about its version" --deb "$tmp/torrent_builder_9.9.9_linux_amd64.deb" --skip-containers
 
 cp "$deb" "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb"
-TB_DEB_VERSION=9.9.9 run_verify 0 "accepts a deb whose file name carries build metadata" --deb "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb" --skip-containers
+TB_DEB_VERSION=9.9.9 EXPECT_MSG="declares version '9.9.9', expected 1.0.0+build" run_verify 1 "rejects a deb whose file name base lies about its version" --deb "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb" --skip-containers
+TB_DEB_VERSION=1.0.0 run_verify 0 "accepts a deb whose file name carries build metadata by its base" --deb "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb" --skip-containers
+TB_DEB_VERSION=1.0.0+build run_verify 0 "accepts a deb whose file name carries build metadata by its full version" --deb "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb" --skip-containers
+
+cp "$deb" "$tmp/torrent_builder_1.0.0-rc1+build_linux_amd64.deb"
+TB_DEB_VERSION=1.0.0~rc1 run_verify 0 "accepts a deb prerelease build-metadata name by its molded base" --deb "$tmp/torrent_builder_1.0.0-rc1+build_linux_amd64.deb" --skip-containers
+TB_DEB_VERSION=1.0.0~rc1+build run_verify 0 "accepts a deb prerelease build-metadata name by its molded full version" --deb "$tmp/torrent_builder_1.0.0-rc1+build_linux_amd64.deb" --skip-containers
+TB_DEB_VERSION=9.9.9 EXPECT_MSG="from its file name" run_verify 1 "rejects a deb prerelease build-metadata name with a lying base" --deb "$tmp/torrent_builder_1.0.0-rc1+build_linux_amd64.deb" --skip-containers
 
 TB_DEB_ARCH=arm64 TB_DEB_VERSION=1.0.0~rc1 EXPECT_MSG="declares architecture 'arm64', expected amd64" run_verify 1 "rejects a mislabeled deb architecture" --deb "$named_deb" --version 1.0.0-rc1 --skip-containers
 
@@ -478,7 +570,8 @@ cp "$rpm" "$tmp/torrent_builder_9.9.9_linux_amd64.rpm"
 EXPECT_MSG="declares version '1.0.0', expected 9.9.9 from its file name" run_verify 1 "rejects an rpm whose file name lies about its version" --deb "$deb" --rpm "$tmp/torrent_builder_9.9.9_linux_amd64.rpm" --skip-containers
 
 cp "$rpm" "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm"
-TB_RPM_VERSION=9.9.9 run_verify 0 "accepts an rpm whose file name carries build metadata" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm" --skip-containers
+TB_RPM_VERSION=9.9.9 EXPECT_MSG="declares version '9.9.9', expected 1.0.0+build" run_verify 1 "rejects an rpm whose file name base lies about its version" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm" --skip-containers
+TB_RPM_VERSION=1.0.0+build run_verify 0 "accepts an rpm whose file name carries build metadata by its full version" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm" --skip-containers
 
 TB_RPM_ARCH=aarch64 EXPECT_MSG="declares architecture 'aarch64', expected x86_64" run_verify 1 "rejects a mislabeled rpm architecture without a version" --deb "$deb" --rpm "$named_rpm" --skip-containers
 
@@ -486,7 +579,9 @@ TB_RPM_VERSION=9.9.9 EXPECT_MSG="declares version '9.9.9', expected 1.0.0" run_v
 
 TB_DEB_VERSION=1.0.0~rc1 TB_RPM_ARCH=x86_64 TB_RPM_VERSION=1.0.0 EXPECT_MSG="declares version '1.0.0', expected 1.0.0~rc1" run_verify 1 "rejects an unmolded rpm version" --deb "$deb" --rpm "$named_rpm" --version 1.0.0-rc1 --skip-containers
 
-run_verify 0 "accepts a build-metadata version without molding" --deb "$deb" --rpm "$rpm" --version 1.0.0+build --skip-containers
+run_verify 0 "accepts a build-metadata --version by its molded base" --deb "$deb" --rpm "$rpm" --version 1.0.0+build --skip-containers
+TB_DEB_VERSION=9.9.9 EXPECT_MSG="declares version '9.9.9', expected 1.0.0+build or 1.0.0" run_verify 1 "rejects a deb whose metadata base lies about the build-metadata --version" --deb "$deb" --version 1.0.0+build --skip-containers
+TB_RPM_VERSION=9.9.9 EXPECT_MSG="declares version '9.9.9', expected 1.0.0+build" run_verify 1 "rejects an rpm whose metadata base lies about the build-metadata --version" --deb "$deb" --rpm "$rpm" --version 1.0.0+build --skip-containers
 
 arm_deb="$tmp/torrent_builder_1.0.0-rc1_linux_arm64.deb"
 arm_rpm="$tmp/torrent_builder_1.0.0-rc1_linux_arm64.rpm"
@@ -520,6 +615,13 @@ TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0 EXPECT
 
 cp "$rpm" "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm"
 TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0 run_verify 0 "accepts a build-metadata rpm file name in the containers" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm" --version 1.0.0
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0+build TB_FAKE_CLI_VERSION=1.0.0+build run_verify 0 "accepts a build-metadata rpm file name by its full version in the containers" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm" --version 1.0.0+build
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=9.9.9 EXPECT_MSG="RPM declares version '9.9.9', expected 1.0.0" run_verify 1 "rejects lying RPM metadata for a build-metadata file name in the Fedora container" --deb "$deb" --rpm "$tmp/torrent_builder_1.0.0+build_linux_amd64.rpm" --version 1.0.0
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0 TB_FAKE_CLI_VERSION=1.0.0+build run_verify 0 "accepts base-form RPM metadata for a build-metadata --version in the containers" --deb "$deb" --rpm "$rpm" --version 1.0.0+build
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=9.9.9 TB_FAKE_CLI_VERSION=1.0.0+build EXPECT_MSG="expected 1.0.0+build or 1.0.0" run_verify 1 "rejects lying RPM metadata for a build-metadata --version in the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0+build
+
+cp "$rpm" "$tmp/torrent_builder_2.0.0+build_linux_amd64.rpm"
+TB_BIN_DIR="$no_rpm_bin" TB_MINIMAL_PATH=1 TB_CONTAINER_RPM_VERSION=1.0.0 EXPECT_MSG="from its file name" run_verify 1 "rejects a build-metadata rpm file name lying despite a matching --version on an rpm-less host" --deb "$deb" --rpm "$tmp/torrent_builder_2.0.0+build_linux_amd64.rpm" --version 1.0.0
 
 cp "$deb" "$tmp/torrent_builder_1.0.0+build_linux_amd64.deb"
 cp "$rpm" "$tmp/torrent_builder_1.0.0_linux_amd64.rpm"
@@ -568,6 +670,24 @@ if ! grep -qF -- "$tmp/torrent-builder.rpm:/tmp/torrent-builder.rpm:ro" "$tmp/do
     exit 1
 fi
 
+mkdir -p "$tmp/work/sub" "$tmp/relparent/sub"
+cp "$deb" "$tmp/work/sub/torrent-builder.deb"
+cp "$rpm" "$tmp/work/sub/torrent-builder.rpm"
+cp "$deb" "$tmp/relparent/sub/torrent-builder.deb"
+cp "$rpm" "$tmp/relparent/sub/torrent-builder.rpm"
+: > "$tmp/docker.args"
+CDPATH="$tmp/relparent" TB_TEST_CWD="$tmp/work" run_verify 0 "accepts relative subdir package paths found via CDPATH" --deb sub/torrent-builder.deb --rpm sub/torrent-builder.rpm --version 1.0.0
+if ! grep -qF -- "$tmp/work/sub/torrent-builder.deb:/tmp/torrent-builder.deb:ro" "$tmp/docker.args"; then
+    echo "FAIL: CDPATH-relative deb path was not absolutized cleanly in the docker mount" >&2
+    cat "$tmp/docker.args" >&2 || true
+    exit 1
+fi
+if ! grep -qF -- "$tmp/work/sub/torrent-builder.rpm:/tmp/torrent-builder.rpm:ro" "$tmp/docker.args"; then
+    echo "FAIL: CDPATH-relative rpm path was not absolutized cleanly in the docker mount" >&2
+    cat "$tmp/docker.args" >&2 || true
+    exit 1
+fi
+
 : > "$tmp/docker.args"
 run_verify 0 "accepts a named deb in the containers without an rpm" --deb "$tmp/torrent_builder_1.0.0_linux_amd64.deb"
 platform_runs="$(grep -cF -- '--platform linux/amd64' "$tmp/docker.args" || true)"
@@ -591,6 +711,7 @@ fi
 : > "$tmp/smoke.args"
 : > "$tmp/xvfb.args"
 : > "$tmp/docker.args"
+: > "$tmp/order.args"
 TB_FAKE_CLI_VERSION=1.0.0-rc1 TB_DEB_VERSION=1.0.0~rc1 TB_RPM_VERSION=1.0.0~rc1 run_verify 0 "accepts both packages in the containers" --deb "$deb" --rpm "$rpm" --version 1.0.0-rc1
 if ! grep -qxF -- 'install' "$tmp/apt.args"; then
     echo "FAIL: the deb container did not run apt-get install" >&2
@@ -669,6 +790,17 @@ if [ "$xvfb_runs" -ne 2 ]; then
     cat "$tmp/xvfb.args" >&2 || true
     exit 1
 fi
+awk '
+  /^apt-get / && !apt { apt=NR }
+  /^dnf / && !dnf { dnf=NR }
+  /^gui --smoke-test$/ { if (!smoke1) smoke1=NR; else if (!smoke2) smoke2=NR }
+  /^gui-version$/ { if (!gv1) gv1=NR; else if (!gv2) gv2=NR }
+  /^cli-version$/ { if (!cli1) cli1=NR; else if (!cli2) cli2=NR }
+  END { exit !(apt && smoke1 && gv1 && cli1 && dnf && smoke2 && gv2 && cli2 && apt<smoke1 && smoke1<cli1 && cli1<gv1 && cli1<dnf && dnf<smoke2 && smoke2<cli2 && cli2<gv2) }' "$tmp/order.args" || {
+    echo "FAIL: container install/smoke/version order is wrong" >&2
+    cat "$tmp/order.args" >&2
+    exit 1
+}
 deb_mount="$(cd "$(dirname "$deb")" && pwd)/$(basename "$deb")"
 rpm_mount="$(cd "$(dirname "$rpm")" && pwd)/$(basename "$rpm")"
 for docker_expected in 'ubuntu:24.04' 'fedora:44' "-v $deb_mount:/tmp/torrent-builder.deb:ro" "-v $rpm_mount:/tmp/torrent-builder.rpm:ro"; do
@@ -691,6 +823,12 @@ TB_CONTAINER_RPM_FILES="$tmp/rpm-files-missing" EXPECT_MSG="/usr/share/doc/torre
 TB_CONTAINER_RPM_DEPS="$tmp/rpm-deps-superstring" EXPECT_MSG="dependency 'curl' missing from RPM" run_verify 1 "rejects a superstring RPM dependency inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
 TB_CONTAINER_RPM_FILES="$tmp/rpm-files-nocli" EXPECT_MSG="/usr/bin/torrent_builder missing from RPM" run_verify 1 "rejects a missing CLI path inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
 
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder$\)|-rw-r--r-- \1|' "$rpm_files" > "$tmp/rpm-files-nonexec-cli"
+TB_CONTAINER_RPM_FILES="$tmp/rpm-files-nonexec-cli" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a non-executable CLI in the RPM inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
+
+sed 's|^-rwxr-xr-x \(.* /usr/bin/torrent_builder_gui$\)|-rw-r--r-- \1|' "$rpm_files" > "$tmp/rpm-files-nonexec-gui-cli"
+TB_CONTAINER_RPM_FILES="$tmp/rpm-files-nonexec-gui-cli" EXPECT_MSG="not owner-executable" run_verify 1 "rejects a non-executable GUI in the RPM inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
+
 TB_FAKE_CLI_VERSION=9.9.9 EXPECT_MSG="expected 1.0.0" run_verify 1 \
     "rejects a version mismatch inside the Ubuntu container" --deb "$deb" --version 1.0.0
 
@@ -699,6 +837,13 @@ TB_FAKE_CLI_VERSION=1.0.0 TB_FEDORA_CLI_VERSION=9.9.9 EXPECT_MSG="expected 1.0.0
 
 TB_FAKE_CLI_VERSION=11.0.0 EXPECT_MSG="expected 1.0.0" run_verify 1 "rejects a container CLI version sharing the expected suffix" --deb "$deb" --version 1.0.0
 TB_FEDORA_CLI_VERSION=11.0.0 EXPECT_MSG="expected 1.0.0" run_verify 1 "rejects a Fedora container CLI version sharing the expected suffix" --deb "$deb" --rpm "$rpm" --version 1.0.0
+
+TB_FAKE_GUI_VERSION=9.9.9 EXPECT_MSG="installed GUI reports 'torrent-builder-gui 9.9.9', expected 1.0.0" run_verify 1 "rejects a stale GUI version inside the Ubuntu container" --deb "$deb" --version 1.0.0
+TB_FEDORA_GUI_VERSION=9.9.9 EXPECT_MSG="installed GUI reports 'torrent-builder-gui 9.9.9', expected 1.0.0" run_verify 1 "rejects a stale GUI version inside the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0
+TB_FAKE_GUI_VERSION=11.0.0 EXPECT_MSG="installed GUI reports 'torrent-builder-gui 11.0.0', expected 1.0.0" run_verify 1 "rejects a container GUI version sharing the expected suffix" --deb "$deb" --version 1.0.0
+TB_FEDORA_GUI_VERSION=11.0.0 EXPECT_MSG="installed GUI reports 'torrent-builder-gui 11.0.0', expected 1.0.0" run_verify 1 "rejects a Fedora container GUI version sharing the expected suffix" --deb "$deb" --rpm "$rpm" --version 1.0.0
+TB_FAKE_CLI_VERSION=9.9.9 run_verify 0 "skips the container version checks without --version" --deb "$deb"
+TB_FEDORA_CLI_VERSION=9.9.9 run_verify 0 "skips the Fedora container version checks without --version" --deb "$deb" --rpm "$rpm"
 
 TB_GUI_FAIL=1 run_verify 1 "rejects a failing GUI smoke test in the Ubuntu container" --deb "$deb" --version 1.0.0
 TB_FEDORA_GUI_FAIL=1 run_verify 1 "rejects a failing GUI smoke test in the Fedora container" --deb "$deb" --rpm "$rpm" --version 1.0.0

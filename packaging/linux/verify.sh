@@ -18,7 +18,7 @@ Checks package contents and dependencies with dpkg-deb and, when rpm is
 available on the host, with rpm. Unless --skip-containers is passed, installs
 the packages in ubuntu:24.04 and fedora:44 containers, runs
 torrent_builder_gui --smoke-test under Xvfb and, when --version is passed,
-fails if the installed CLI reports anything else.
+fails if the installed CLI or GUI reports anything else.
 EOF
 }
 
@@ -54,6 +54,18 @@ if [ -z "$DEB" ]; then
     exit 2
 fi
 
+# The container version probes match the expected version as a case-pattern
+# suffix, so keep glob metacharacters out of it (the packager already
+# restricts versions to semver characters in packaging/common.sh).
+if [ -n "$VERSION" ]; then
+    case "$VERSION" in
+        *[!0-9A-Za-z.+-]*)
+            echo "error: invalid version '$VERSION' (use semver characters only)" >&2
+            exit 2
+            ;;
+    esac
+fi
+
 if [ ! -f "$DEB" ]; then
     echo "error: deb not found: $DEB" >&2
     exit 1
@@ -63,17 +75,39 @@ abs_path() {
     printf '%s/%s\n' "$(CDPATH= cd "$(dirname "$1")" && pwd)" "$(basename "$1")"
 }
 
-# nfpm molds a prerelease '-' to '~' in deb/rpm package versions; build
-# metadata ('+...') is format-specific, so molding checks skip it.
+# nfpm molds a prerelease '-' to '~' in deb/rpm package versions. Build
+# metadata ('+...') is format-specific in nfpm, so a package version may
+# carry the molded full version or only its molded base; accept either, but
+# never skip the comparison, so a lying base fails instead of passing.
 molded_version() {
     printf '%s' "$1" | tr '-' '~'
 }
 
-has_build_metadata() {
-    case "$1" in
-        *+*) return 0 ;;
-        *) return 1 ;;
-    esac
+version_base() {
+    printf '%s' "${1%%+*}"
+}
+
+molded_base_version() {
+    molded_version "$(version_base "$1")"
+}
+
+version_matches() {
+    local base
+    base="$(molded_base_version "$2")"
+    [ "$1" = "$(molded_version "$2")" ] || { [ -n "$base" ] && [ "$1" = "$base" ]; }
+}
+
+# Expected form for error messages: the molded full version, plus the molded
+# base when build metadata makes them differ.
+expected_version_desc() {
+    local full base
+    full="$(molded_version "$1")"
+    base="$(molded_base_version "$1")"
+    if [ "$full" = "$base" ]; then
+        printf '%s' "$full"
+    else
+        printf '%s or %s' "$full" "$base"
+    fi
 }
 
 DEB="$(abs_path "$DEB")"
@@ -104,6 +138,7 @@ DEB_DEPS=(
     'libtorrent-rasterbar2.0t64 (>= 2.0.10) | libtorrent-rasterbar2.0 (>= 2.0.10)'
     'libssl3t64 | libssl3'
     'libxcb-cursor0t64 | libxcb-cursor0'
+    'libyaml-cpp0.8'
     'curl'
 )
 RPM_PATHS=(
@@ -127,6 +162,7 @@ RPM_DEPS=(
     'libssl.so.3()(64bit)'
     'libcrypto.so.3()(64bit)'
     'libxcb-cursor.so.0()(64bit)'
+    'libyaml-cpp.so.0.8()(64bit)'
     'curl'
 )
 
@@ -140,10 +176,20 @@ fi
 # package metadata agrees so a version-molding or arch-mapping regression
 # cannot publish a package whose name lies about its contents.
 deb_base="$(basename "$DEB")"
+DEB_ARCH_EXPECTED=""
 case "$deb_base" in
-    *_linux_amd64.deb) DEB_ARCH_EXPECTED=amd64 ;;
-    *_linux_arm64.deb) DEB_ARCH_EXPECTED=arm64 ;;
-    *) DEB_ARCH_EXPECTED="" ;;
+    *_linux_*.deb)
+        deb_arch_token="${deb_base%.deb}"
+        deb_arch_token="${deb_arch_token##*_linux_}"
+        case "$deb_arch_token" in
+            amd64) DEB_ARCH_EXPECTED=amd64 ;;
+            arm64) DEB_ARCH_EXPECTED=arm64 ;;
+            *)
+                echo "error: unsupported architecture '$deb_arch_token' in $deb_base (expected amd64 or arm64)" >&2
+                exit 1
+                ;;
+        esac
+        ;;
 esac
 DEB_VERSION_IN_NAME=""
 case "$deb_base" in
@@ -164,24 +210,24 @@ if [ "$DEB_NAME" != "torrent-builder" ]; then
     echo "error: $DEB declares package '$DEB_NAME', expected torrent-builder" >&2
     exit 1
 fi
-# Build metadata is format-specific in nfpm; the release tags this gate sees
-# are base versions or prereleases, where nfpm molds '-' to '~'.
 DEB_VERSION=""
-if [ -n "$VERSION" ] && ! has_build_metadata "$VERSION"; then
+EXPECTED_PACKAGE_VERSION=""
+EXPECTED_PACKAGE_BASE_VERSION=""
+if [ -n "$VERSION" ]; then
     EXPECTED_PACKAGE_VERSION="$(molded_version "$VERSION")"
+    EXPECTED_PACKAGE_BASE_VERSION="$(molded_base_version "$VERSION")"
     DEB_VERSION="$(dpkg-deb -f "$DEB" Version)"
-    if [ "$DEB_VERSION" != "$EXPECTED_PACKAGE_VERSION" ]; then
-        echo "error: $DEB declares version '$DEB_VERSION', expected $EXPECTED_PACKAGE_VERSION" >&2
+    if ! version_matches "$DEB_VERSION" "$VERSION"; then
+        echo "error: $DEB declares version '$DEB_VERSION', expected $(expected_version_desc "$VERSION")" >&2
         exit 1
     fi
 fi
-if [ -n "$DEB_VERSION_IN_NAME" ] && ! has_build_metadata "$DEB_VERSION_IN_NAME"; then
+if [ -n "$DEB_VERSION_IN_NAME" ]; then
     if [ -z "$DEB_VERSION" ]; then
         DEB_VERSION="$(dpkg-deb -f "$DEB" Version)"
     fi
-    EXPECTED_NAME_VERSION="$(molded_version "$DEB_VERSION_IN_NAME")"
-    if [ "$DEB_VERSION" != "$EXPECTED_NAME_VERSION" ]; then
-        echo "error: $DEB declares version '$DEB_VERSION', expected $EXPECTED_NAME_VERSION from its file name" >&2
+    if ! version_matches "$DEB_VERSION" "$DEB_VERSION_IN_NAME"; then
+        echo "error: $DEB declares version '$DEB_VERSION', expected $(expected_version_desc "$DEB_VERSION_IN_NAME") from its file name" >&2
         exit 1
     fi
 fi
@@ -191,8 +237,18 @@ RPM_VERSION_IN_NAME=""
 if [ -n "$RPM" ]; then
     rpm_base="$(basename "$RPM")"
     case "$rpm_base" in
-        *_linux_amd64.rpm) RPM_ARCH_EXPECTED=x86_64 ;;
-        *_linux_arm64.rpm) RPM_ARCH_EXPECTED=aarch64 ;;
+        *_linux_*.rpm)
+            rpm_arch_token="${rpm_base%.rpm}"
+            rpm_arch_token="${rpm_arch_token##*_linux_}"
+            case "$rpm_arch_token" in
+                amd64) RPM_ARCH_EXPECTED=x86_64 ;;
+                arm64) RPM_ARCH_EXPECTED=aarch64 ;;
+                *)
+                    echo "error: unsupported architecture '$rpm_arch_token' in $rpm_base (expected amd64 or arm64)" >&2
+                    exit 1
+                    ;;
+            esac
+            ;;
     esac
     case "$rpm_base" in
         torrent_builder_*_linux_*.rpm)
@@ -201,27 +257,29 @@ if [ -n "$RPM" ]; then
             ;;
     esac
 fi
-if [ -z "${EXPECTED_PACKAGE_VERSION:-}" ] && [ -n "$RPM_VERSION_IN_NAME" ] && ! has_build_metadata "$RPM_VERSION_IN_NAME"; then
+if [ -z "${EXPECTED_PACKAGE_VERSION:-}" ] && [ -n "$RPM_VERSION_IN_NAME" ]; then
     EXPECTED_PACKAGE_VERSION="$(molded_version "$RPM_VERSION_IN_NAME")"
+    EXPECTED_PACKAGE_BASE_VERSION="$(molded_base_version "$RPM_VERSION_IN_NAME")"
 fi
 # The container check compares the RPM metadata version against
 # EXPECTED_PACKAGE_VERSION, which retains molded --version when one is
 # passed; the filename-derived version needs its own channel so a lying RPM
-# filename (metadata matching --version) fails even on rpm-less hosts.
+# filename (metadata matching --version) fails even on rpm-less hosts. Each
+# channel carries the molded full and base forms so build-metadata names are
+# checked against either form instead of skipped.
 EXPECTED_RPM_NAME_VERSION=""
-if [ -n "$RPM_VERSION_IN_NAME" ] && ! has_build_metadata "$RPM_VERSION_IN_NAME"; then
+EXPECTED_RPM_NAME_BASE_VERSION=""
+if [ -n "$RPM_VERSION_IN_NAME" ]; then
     EXPECTED_RPM_NAME_VERSION="$(molded_version "$RPM_VERSION_IN_NAME")"
+    EXPECTED_RPM_NAME_BASE_VERSION="$(molded_base_version "$RPM_VERSION_IN_NAME")"
 fi
 # A deb/rpm pair built from different runs would pass each package's own
-# checks with mismatched names. Cross-check the two file names: versions when
-# both names carry one without build metadata (molded like the package
-# versions; build metadata is format-specific in nfpm and stays unchecked),
-# architectures when both names carry one.
-if [ -n "$DEB_VERSION_IN_NAME" ] && [ -n "$RPM_VERSION_IN_NAME" ] \
-    && ! has_build_metadata "$DEB_VERSION_IN_NAME" \
-    && ! has_build_metadata "$RPM_VERSION_IN_NAME"; then
-    DEB_NAME_VERSION_MOLDED="$(molded_version "$DEB_VERSION_IN_NAME")"
-    RPM_NAME_VERSION_MOLDED="$(molded_version "$RPM_VERSION_IN_NAME")"
+# checks with mismatched names. Cross-check the two file names on molded
+# base versions (build metadata may differ between formats; the molded
+# bases must agree) and architectures when both names carry one.
+if [ -n "$DEB_VERSION_IN_NAME" ] && [ -n "$RPM_VERSION_IN_NAME" ]; then
+    DEB_NAME_VERSION_MOLDED="$(molded_base_version "$DEB_VERSION_IN_NAME")"
+    RPM_NAME_VERSION_MOLDED="$(molded_base_version "$RPM_VERSION_IN_NAME")"
     if [ "$DEB_NAME_VERSION_MOLDED" != "$RPM_NAME_VERSION_MOLDED" ]; then
         echo "error: package file names disagree on version: deb '$DEB_VERSION_IN_NAME' vs rpm '$RPM_VERSION_IN_NAME'" >&2
         exit 1
@@ -297,17 +355,17 @@ if [ -n "$RPM" ]; then
             echo "error: $RPM declares architecture '$RPM_ARCH', expected $RPM_ARCH_EXPECTED" >&2
             exit 1
         fi
-        if [ -n "$VERSION" ] && ! has_build_metadata "$VERSION"; then
+        if [ -n "$VERSION" ]; then
             EXPECTED_PACKAGE_VERSION="$(molded_version "$VERSION")"
-            if [ "$RPM_VERSION" != "$EXPECTED_PACKAGE_VERSION" ]; then
-                echo "error: $RPM declares version '$RPM_VERSION', expected $EXPECTED_PACKAGE_VERSION" >&2
+            EXPECTED_PACKAGE_BASE_VERSION="$(molded_base_version "$VERSION")"
+            if ! version_matches "$RPM_VERSION" "$VERSION"; then
+                echo "error: $RPM declares version '$RPM_VERSION', expected $(expected_version_desc "$VERSION")" >&2
                 exit 1
             fi
         fi
-        if [ -n "$RPM_VERSION_IN_NAME" ] && ! has_build_metadata "$RPM_VERSION_IN_NAME"; then
-            EXPECTED_NAME_VERSION="$(molded_version "$RPM_VERSION_IN_NAME")"
-            if [ "$RPM_VERSION" != "$EXPECTED_NAME_VERSION" ]; then
-                echo "error: $RPM declares version '$RPM_VERSION', expected $EXPECTED_NAME_VERSION from its file name" >&2
+        if [ -n "$RPM_VERSION_IN_NAME" ]; then
+            if ! version_matches "$RPM_VERSION" "$RPM_VERSION_IN_NAME"; then
+                echo "error: $RPM declares version '$RPM_VERSION', expected $(expected_version_desc "$RPM_VERSION_IN_NAME") from its file name" >&2
                 exit 1
             fi
         fi
@@ -318,10 +376,16 @@ if [ -n "$RPM" ]; then
                 exit 1
             fi
         done
-        RPM_FILES="$(rpm -qlp "$RPM")"
+        RPM_FILES="$(rpm -qlpv "$RPM")"
         for path in "${RPM_PATHS[@]}"; do
-            if ! printf '%s\n' "$RPM_FILES" | grep -qxF "$path"; then
+            if ! printf '%s\n' "$RPM_FILES" | awk -v p="$path" '$NF == p { found=1 } END { exit !found }'; then
                 echo "error: $path missing from $RPM" >&2
+                exit 1
+            fi
+        done
+        for path in /usr/bin/torrent_builder /usr/bin/torrent_builder_gui; do
+            if ! printf '%s\n' "$RPM_FILES" | awk -v p="$path" '$NF == p && $1 ~ /^-..x/ { found=1 } END { exit !found }'; then
+                echo "error: $path is not owner-executable in $RPM" >&2
                 exit 1
             fi
         done
@@ -361,6 +425,13 @@ docker run --rm ${DOCKER_PLATFORM_FLAG} \
                 *" $TB_EXPECTED_VERSION") ;;
                 *) echo "error: installed CLI reports '"'"'$reported'"'"', expected $TB_EXPECTED_VERSION" >&2; exit 1 ;;
             esac
+            gui_reported="$(torrent_builder_gui --version)"
+            echo "$gui_reported"
+            gui_reported="${gui_reported%$'\''\r'\''}"
+            case "$gui_reported" in
+                *" $TB_EXPECTED_VERSION") ;;
+                *) echo "error: installed GUI reports '"'"'$gui_reported'"'"', expected $TB_EXPECTED_VERSION" >&2; exit 1 ;;
+            esac
         fi
     '
 
@@ -374,12 +445,24 @@ if [ -n "$RPM" ]; then
         -v "$RPM:/tmp/torrent-builder.rpm:ro" \
         -e TB_EXPECTED_VERSION="${VERSION}" \
         -e TB_EXPECTED_PACKAGE_VERSION="${EXPECTED_PACKAGE_VERSION:-}" \
+        -e TB_EXPECTED_PACKAGE_BASE_VERSION="${EXPECTED_PACKAGE_BASE_VERSION:-}" \
         -e TB_EXPECTED_RPM_NAME_VERSION="${EXPECTED_RPM_NAME_VERSION:-}" \
+        -e TB_EXPECTED_RPM_NAME_BASE_VERSION="${EXPECTED_RPM_NAME_BASE_VERSION:-}" \
         -e TB_EXPECTED_ARCH="$RPM_ARCH_EXPECTED" \
         -e TB_RPM_DEPS="$RPM_DEP_LIST" \
         -e TB_RPM_PATHS="$RPM_PATH_LIST" \
         fedora:44 bash -c '
             set -euo pipefail
+            version_matches() {
+                [ "$1" = "$2" ] || { [ -n "${3:-}" ] && [ "$1" = "$3" ]; }
+            }
+            expected_desc() {
+                if [ -n "${2:-}" ] && [ "$2" != "$1" ]; then
+                    printf '"'"'%s or %s'"'"' "$1" "$2"
+                else
+                    printf '"'"'%s'"'"' "$1"
+                fi
+            }
             # dnf enables weak dependencies by default, which could mask a
             # missing Requires; install only the declared dependencies plus the
             # Xvfb tools the smoke test needs.
@@ -393,6 +476,13 @@ if [ -n "$RPM" ]; then
                 case "$reported" in
                     *" $TB_EXPECTED_VERSION") ;;
                     *) echo "error: installed CLI reports '"'"'$reported'"'"', expected $TB_EXPECTED_VERSION" >&2; exit 1 ;;
+                esac
+                gui_reported="$(torrent_builder_gui --version)"
+                echo "$gui_reported"
+                gui_reported="${gui_reported%$'\''\r'\''}"
+                case "$gui_reported" in
+                    *" $TB_EXPECTED_VERSION") ;;
+                    *) echo "error: installed GUI reports '"'"'$gui_reported'"'"', expected $TB_EXPECTED_VERSION" >&2; exit 1 ;;
                 esac
             fi
 
@@ -409,12 +499,12 @@ if [ -n "$RPM" ]; then
                 echo "error: RPM declares architecture '"'"'$arch'"'"', expected $TB_EXPECTED_ARCH" >&2
                 exit 1
             fi
-            if [ -n "${TB_EXPECTED_PACKAGE_VERSION:-}" ] && [ "$version" != "$TB_EXPECTED_PACKAGE_VERSION" ]; then
-                echo "error: RPM declares version '"'"'$version'"'"', expected $TB_EXPECTED_PACKAGE_VERSION" >&2
+            if [ -n "${TB_EXPECTED_PACKAGE_VERSION:-}" ] && ! version_matches "$version" "$TB_EXPECTED_PACKAGE_VERSION" "${TB_EXPECTED_PACKAGE_BASE_VERSION:-}"; then
+                echo "error: RPM declares version '"'"'$version'"'"', expected $(expected_desc "$TB_EXPECTED_PACKAGE_VERSION" "${TB_EXPECTED_PACKAGE_BASE_VERSION:-}")" >&2
                 exit 1
             fi
-            if [ -n "${TB_EXPECTED_RPM_NAME_VERSION:-}" ] && [ "$version" != "$TB_EXPECTED_RPM_NAME_VERSION" ]; then
-                echo "error: RPM declares version '"'"'$version'"'"', expected $TB_EXPECTED_RPM_NAME_VERSION from its file name" >&2
+            if [ -n "${TB_EXPECTED_RPM_NAME_VERSION:-}" ] && ! version_matches "$version" "$TB_EXPECTED_RPM_NAME_VERSION" "${TB_EXPECTED_RPM_NAME_BASE_VERSION:-}"; then
+                echo "error: RPM declares version '"'"'$version'"'"', expected $(expected_desc "$TB_EXPECTED_RPM_NAME_VERSION" "${TB_EXPECTED_RPM_NAME_BASE_VERSION:-}") from its file name" >&2
                 exit 1
             fi
 
@@ -427,14 +517,20 @@ if [ -n "$RPM" ]; then
                 fi
             done <<< "$TB_RPM_DEPS"
 
-            rpm -qlp /tmp/torrent-builder.rpm > /tmp/rpm-files
+            rpm -qlpv /tmp/torrent-builder.rpm > /tmp/rpm-files
             while IFS= read -r path; do
                 [ -z "$path" ] && continue
-                if ! grep -qxF "$path" /tmp/rpm-files; then
+                if ! awk -v p="$path" '"'"'$NF == p { found=1 } END { exit !found }'"'"' /tmp/rpm-files; then
                     echo "error: $path missing from RPM" >&2
                     exit 1
                 fi
             done <<< "$TB_RPM_PATHS"
+            for path in /usr/bin/torrent_builder /usr/bin/torrent_builder_gui; do
+                if ! awk -v p="$path" '"'"'$NF == p && $1 ~ /^-..x/ { found=1 } END { exit !found }'"'"' /tmp/rpm-files; then
+                    echo "error: $path is not owner-executable in RPM" >&2
+                    exit 1
+                fi
+            done
         '
 fi
 

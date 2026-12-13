@@ -82,10 +82,13 @@ fi
 
 # BUILD_DIR is written into the YAML template and used as a glob there, so
 # reject the characters that would change its meaning; nfpm's glob engine
-# treats a backslash as an escape on Unix and braces as alternation.
+# treats a backslash as an escape on Unix and braces as alternation. A line
+# break would also fold to a space in the YAML single-quoted scalar (and
+# break the sed substitution in the Linux packager), so reject it upfront
+# instead of failing late with a mangled path.
 case "$BUILD_DIR" in
-    *'*'*|*'?'*|*'['*|*'{'*|*'}'*|*'\'*)
-        echo 'error: --build-dir must not contain glob characters (*, ?, [, {, }, \)' >&2
+    *'*'*|*'?'*|*'['*|*'{'*|*'}'*|*'\'*|*$'\n'*|*$'\r'*)
+        echo 'error: --build-dir must not contain glob characters (*, ?, [, {, }, \), a newline, or a carriage return' >&2
         exit 2
         ;;
 esac
