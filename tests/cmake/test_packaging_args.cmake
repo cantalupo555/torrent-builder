@@ -822,6 +822,21 @@ if [ "$deb_dep_count" != "11" ] || [ "$rpm_dep_count" != "13" ] || [ "$dst_count
     cat "$tmp/nfpm.yaml" >&2
     exit 1
 fi
+# The dep/mode leaf counts above stay green with orphaned lines: pin the
+# parent keys so deleting `depends:` under overrides.rpm or a `file_info:`
+# block cannot silently fall back to the other format's deps (rpm) or ship
+# default modes (contents).
+if ! sed -n '/^overrides:/,/^contents:/p' "$tmp/nfpm.yaml" | grep -Fxq -- '    depends:'; then
+    echo "FAIL: rendered config does not carry the overrides.depends parent key" >&2
+    cat "$tmp/nfpm.yaml" >&2
+    exit 1
+fi
+file_info_count="$(grep -cFx -- '    file_info:' "$tmp/nfpm.yaml" || true)"
+if [ "$file_info_count" != "7" ]; then
+    echo "FAIL: rendered config file_info parent keys=$file_info_count (expected 7)" >&2
+    cat "$tmp/nfpm.yaml" >&2
+    exit 1
+fi
 # Exactly one strip call, with both binaries: a dropped block or a dropped
 # argument would ship unstripped packages.
 expected_strip="--strip-unneeded
@@ -841,6 +856,19 @@ if [ "$(grep -cFx -- '-f' "$tmp/nfpm.args" || true)" != "2" ]; then
 fi
 awk -v f="$build/nfpm.yaml" '$0=="-f"{getline; if($0!=f) bad=1} END{exit bad}' "$tmp/nfpm.args" || {
     echo "FAIL: each nfpm invocation must pass -f with the rendered config" >&2
+    cat "$tmp/nfpm.args" >&2
+    exit 1
+}
+# The packages must render into a staging dir under DIST_DIR so the
+# publish moves are same-filesystem renames; a bare system-temp target
+# would turn them into cross-device copies.
+if [ "$(grep -cFx -- '-t' "$tmp/nfpm.args" || true)" != "2" ]; then
+    echo "FAIL: nfpm was not invoked with -t exactly twice" >&2
+    cat "$tmp/nfpm.args" >&2 || true
+    exit 1
+fi
+awk -v d="$dist/.nfpm." '$0=="-t"{getline; if(index($0,d)!=1) bad=1} END{exit bad}' "$tmp/nfpm.args" || {
+    echo "FAIL: each nfpm -t target must be under DIST_DIR/.nfpm.*" >&2
     cat "$tmp/nfpm.args" >&2
     exit 1
 }
