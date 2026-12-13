@@ -304,24 +304,22 @@ endfunction()
 function(tb_case_yaml_static_pin)
     # The packaged binaries must never link a shared yaml-cpp: the package
     # metadata declares no yaml-cpp dependency. Seed shared requests and
-    # force the FetchContent path; the configure must either pin the build
-    # static (success with the cache pinned OFF) or fail loudly with the
-    # STATIC_LIBRARY guard — never silently configure a shared build.
+    # force the FetchContent path; the FORCE pin must win, so configure
+    # succeeds with the cache pinned OFF (a deleted/renamed/flipped pin
+    # falls through to the STATIC_LIBRARY guard's loud failure instead).
     set(case_dir "${CMAKE_CURRENT_BINARY_DIR}/gui-matrix-yaml-static-pin")
     tb_nested_configure("${case_dir}"
         -DCMAKE_DISABLE_FIND_PACKAGE_yaml-cpp=ON
         -DYAML_BUILD_SHARED_LIBS=ON
         -DBUILD_SHARED_LIBS=ON)
-    if(NESTED_RESULT EQUAL 0)
-        tb_read_cache("yaml_static_pin" "${case_dir}/CMakeCache.txt" cache)
-        if(NOT cache MATCHES "YAML_BUILD_SHARED_LIBS:BOOL=OFF")
-            message(FATAL_ERROR "FAIL: yaml_static_pin: seeded shared request silently produced a shared yaml-cpp build")
-        endif()
-    else()
-        set(combined "${NESTED_OUTPUT}${NESTED_ERROR}")
-        if(NOT combined MATCHES "expected STATIC_LIBRARY")
-            message(FATAL_ERROR "FAIL: yaml_static_pin: configure failed without the STATIC_LIBRARY guard:\n${combined}")
-        endif()
+    # The pin must win over the seeded shared requests: configure succeeds
+    # with the cache forced static. (The STATIC_LIBRARY guard behind it
+    # stays as defense for direct configures; this case pins the pin.)
+    tb_expect_configure_ok("yaml_static_pin" "${NESTED_STARTED}" "${NESTED_RESULT}"
+                           "${NESTED_OUTPUT}" "${NESTED_ERROR}")
+    tb_read_cache("yaml_static_pin" "${case_dir}/CMakeCache.txt" cache)
+    if(NOT cache MATCHES "YAML_BUILD_SHARED_LIBS:BOOL=OFF")
+        message(FATAL_ERROR "FAIL: yaml_static_pin: seeded shared request silently produced a shared yaml-cpp build")
     endif()
     message(STATUS "PASS: yaml_static_pin")
 endfunction()
