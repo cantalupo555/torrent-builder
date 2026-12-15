@@ -347,6 +347,8 @@ add_test(NAME cmake_version_fallback
 # packaging/common.sh). The argument cases exit before building; the render
 # case drives the packager with stub strip/nfpm binaries.
 find_program(TB_TEST_BASH bash)
+find_program(TB_TEST_UNZIP unzip)
+find_program(TB_TEST_ZIP zip)
 if(TB_TEST_BASH)
     add_test(NAME packaging_args
         COMMAND ${CMAKE_COMMAND}
@@ -368,11 +370,29 @@ if(TB_TEST_BASH)
     # (run 49151658224, Timeout 900.03 sec) while packaging_args fits.
     set_tests_properties(packaging_args PROPERTIES TIMEOUT 900)
     set_tests_properties(packaging_verify PROPERTIES TIMEOUT 1800)
+    if(TB_TEST_UNZIP AND TB_TEST_ZIP AND NOT WIN32)
+        set(TB_EXPECT_PACKAGING_WINDOWS ON)
+    else()
+        set(TB_EXPECT_PACKAGING_WINDOWS OFF)
+    endif()
     add_test(NAME packaging_timeouts
         COMMAND ${CMAKE_COMMAND}
             "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
             "-DTEST_CTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
+            "-DEXPECT_PACKAGING_WINDOWS=${TB_EXPECT_PACKAGING_WINDOWS}"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_timeouts.cmake)
+endif()
+
+# The Windows packager can run its no-build path with stubbed MSYS2 tools, so
+# the zip checks have regression coverage on the Linux/macOS runners too. Skip
+# Windows itself: the stub relies on POSIX shell scripts and a restricted PATH.
+if(TB_TEST_BASH AND TB_TEST_UNZIP AND TB_TEST_ZIP AND NOT WIN32)
+    add_test(NAME packaging_windows
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_BASH=${TB_TEST_BASH}
+            -DTEST_WINDOWS_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/package.sh
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_windows.cmake)
+    set_tests_properties(packaging_windows PROPERTIES TIMEOUT 120)
 endif()
 
 # The forwarding case needs an OpenSSL prefix that FindOpenSSL accepts on every
