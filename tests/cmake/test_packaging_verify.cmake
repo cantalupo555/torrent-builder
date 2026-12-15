@@ -1,6 +1,6 @@
 # Exercises packaging/linux/verify.sh with stubbed dpkg-deb, rpm and docker
-# binaries. The real verifier runs manually/locally (the release workflow does
-# not invoke it yet); these cases prove that its contents, dependency and
+# binaries (the release workflow runs the real verifier against the built
+# .deb/.rpm); these cases prove that its contents, dependency and
 # version checks fail when a package entry is broken and that
 # --skip-containers is parsed.
 

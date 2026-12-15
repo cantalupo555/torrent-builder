@@ -74,7 +74,7 @@ if [ "$DO_BUILD" -eq 1 ]; then
     cmake --build "$BUILD_DIR" --parallel --target torrent_builder torrent_builder_gui
 fi
 
-APP="$BUILD_DIR/Torrent Builder.app"
+APP="$BUILD_DIR/torrent_builder_gui.app"
 if [ ! -d "$APP" ]; then
     echo "error: expected app bundle not found: $APP" >&2
     exit 1

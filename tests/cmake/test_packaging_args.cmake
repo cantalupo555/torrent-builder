@@ -362,7 +362,7 @@ elif [ "$fake" = "macho-amd64" ]; then
 elif [ "$fake" = "macho-arm64" ]; then
     desc="Mach-O 64-bit executable arm64"
 elif [ "$fake" = "pe-arm64" ]; then
-    desc="PE32+ executable (GUI) Aarch64, for MS Windows"
+    desc="PE32+ executable for MS Windows 6.00 (console), ARM64, 7 sections"
 elif [ "$fake" = "arm64" ]; then
     desc="ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV)"
 elif [ "$fake" = "unknown" ]; then
@@ -559,7 +559,7 @@ expect_exit_message("${arch_dir}/run-nofile.sh" 1
     --version 1.0.0 --arch ${host_arch} --no-build --build-dir "${arch_dir}")
 expect_exit_message("${arch_dir}/run-pe-arm.sh" 1
     "nfpm not found in PATH"
-    "accepts a PE Aarch64 binary as arm64"
+    "accepts a PE ARM64 binary as arm64"
     --version 1.0.0 --arch arm64 --no-build --build-dir "${arch_dir}")
 expect_exit_message("${arch_dir}/run-macho-amd64.sh" 1
     "nfpm not found in PATH"

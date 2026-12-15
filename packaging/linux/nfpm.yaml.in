@@ -42,8 +42,8 @@ depends:
 # exception: it pins the floor the build requires and names Fedora's
 # rb_libtorrent package, so this RPM targets Fedora — other distributions
 # cannot satisfy that named dep as-is and need their own package name for
-# the floor. (CI does not yet run the verifier against a built RPM; the
-# packaging_verify test exercises it only with stubbed tools.)
+# the floor. (The release workflow runs the verifier against the built
+# RPM; the packaging_verify test exercises it with stubbed tools.)
 overrides:
   rpm:
     depends:

@@ -128,7 +128,7 @@ assert_binary_arch() {
         *x86_64*|*x86-64*) has_amd64=1 ;;
     esac
     case "$description" in
-        *arm64*|*aarch64*|*Aarch64*) has_arm64=1 ;;
+        *arm64*|*ARM64*|*aarch64*|*Aarch64*) has_arm64=1 ;;
     esac
     if [ "$has_amd64" -eq 1 ] && [ "$has_arm64" -eq 1 ]; then
         echo "error: $binary is a universal binary; this packager needs a single-architecture build" >&2
