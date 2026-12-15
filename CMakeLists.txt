@@ -206,8 +206,8 @@ if(TB_ENABLE_GUI AND Qt6_FOUND)
     )
 
     # MACOSX_BUNDLE is ignored outside Apple platforms. On macOS it makes the
-    # target a build/torrent_builder_gui.app bundle, matching the README and
-    # the macdeployqt packaging planned for the release workflow.
+    # target a build/"Torrent Builder.app" bundle (the bundle name set below),
+    # matching the macdeployqt packaging planned for the release workflow.
     qt_add_executable(torrent_builder_gui MACOSX_BUNDLE ${GUI_SOURCES})
 
     # The README and release packaging assume a macOS .app bundle. Fail loudly
@@ -219,6 +219,13 @@ if(TB_ENABLE_GUI AND Qt6_FOUND)
                 "torrent_builder_gui must be a macOS app bundle; "
                 "the documented run and install paths expect .app.")
         endif()
+        # The macOS packager installs the bundle as "Torrent Builder.app";
+        # keep the Info.plist name and identifier aligned with that branding.
+        set_target_properties(torrent_builder_gui PROPERTIES
+            MACOSX_BUNDLE_BUNDLE_NAME "Torrent Builder"
+            MACOSX_BUNDLE_GUI_IDENTIFIER "io.github.cantalupo555.torrent-builder"
+            MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+            MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}")
     endif()
 
     target_include_directories(torrent_builder_gui PRIVATE
@@ -349,6 +356,7 @@ add_test(NAME cmake_version_fallback
 find_program(TB_TEST_BASH bash)
 find_program(TB_TEST_UNZIP unzip)
 find_program(TB_TEST_ZIP zip)
+find_program(TB_TEST_PYTHON3 python3)
 if(TB_TEST_BASH)
     add_test(NAME packaging_args
         COMMAND ${CMAKE_COMMAND}
@@ -375,11 +383,19 @@ if(TB_TEST_BASH)
     else()
         set(TB_EXPECT_PACKAGING_WINDOWS OFF)
     endif()
+    # packaging_macos extracts the stub DMG with python3 zipfile, so its
+    # gate includes python3.
+    if(TB_TEST_UNZIP AND TB_TEST_ZIP AND TB_TEST_PYTHON3 AND NOT WIN32)
+        set(TB_EXPECT_PACKAGING_MACOS ON)
+    else()
+        set(TB_EXPECT_PACKAGING_MACOS OFF)
+    endif()
     add_test(NAME packaging_timeouts
         COMMAND ${CMAKE_COMMAND}
             "-DTEST_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}"
             "-DTEST_CTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
             "-DEXPECT_PACKAGING_WINDOWS=${TB_EXPECT_PACKAGING_WINDOWS}"
+            "-DEXPECT_PACKAGING_MACOS=${TB_EXPECT_PACKAGING_MACOS}"
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_timeouts.cmake)
 endif()
 
@@ -393,6 +409,28 @@ if(TB_TEST_BASH AND TB_TEST_UNZIP AND TB_TEST_ZIP AND NOT WIN32)
             -DTEST_WINDOWS_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/windows/package.sh
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_windows.cmake)
     set_tests_properties(packaging_windows PROPERTIES TIMEOUT 120)
+endif()
+
+# The macOS packager also runs its no-build path with stubbed tools, so
+# the app bundle, DMG and self-update zip checks have coverage on the
+# Linux and macOS runners.
+if(TB_TEST_BASH AND TB_TEST_UNZIP AND TB_TEST_ZIP AND TB_TEST_PYTHON3 AND NOT WIN32)
+    add_test(NAME packaging_macos
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_BASH=${TB_TEST_BASH}
+            -DTEST_MACOS_SCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/package.sh
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_packaging_macos.cmake)
+    set_tests_properties(packaging_macos PROPERTIES TIMEOUT 120)
+endif()
+
+# The bundle metadata only exists on macOS, where the regular build job runs
+# ctest; a typo here would otherwise only surface during a tagged release.
+if(APPLE AND TARGET torrent_builder_gui)
+    add_test(NAME macos_bundle_metadata
+        COMMAND ${CMAKE_COMMAND}
+            "-DTEST_PLIST=$<TARGET_BUNDLE_DIR:torrent_builder_gui>/Contents/Info.plist"
+            "-DTEST_EXPECTED_VERSION=${PROJECT_VERSION}"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/test_macos_bundle.cmake)
 endif()
 
 # The forwarding case needs an OpenSSL prefix that FindOpenSSL accepts on every
